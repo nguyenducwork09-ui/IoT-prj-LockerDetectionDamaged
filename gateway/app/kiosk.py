@@ -1,1 +1,1 @@
-"""Kiosk Streamlit: gửi hàng, nhập OTP, trạng thái ngăn (TV3)"""
+"""Kiosk Streamlit: gửi hàng, nhập OTP, trạng thái tủ (TV3)"""

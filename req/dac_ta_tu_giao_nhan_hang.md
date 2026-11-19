@@ -76,14 +76,14 @@ Xây dựng mô hình tủ **1 ngăn** có khả năng:
 ### 3.2. Phân bổ chân YoloUNO (cấu hình trong Tasmota)
 | Chức năng | Linh kiện | Chân YoloUNO | Cấu hình |
 | :--- | :--- | :--- | :--- |
-| Hộp chạm đáy tủ | IR LM393 (cấp 3.3 V) | `D2` | `Switch1` (+ `SwitchMode` phù hợp) |
-| Chiều cao hộp | HC-SR04 | `D4` TRIG, `D5` ECHO (qua phân áp) | Đọc trong driver C++ |
-| Đèn trạng thái / chiếu sáng | WS2812B (8 LED) | `D8` | `WS2812`, `Pixels 8`, `Scheme 0`, lệnh `Led<x>` |
-| Còi | Buzzer qua 2SC1815 | `D9` | `Buzzer` → lệnh `Buzzer <số lần>,<độ dài>` |
-| Chốt khóa | ULN2003 IN1–IN4 | `A0`–`A3` | Driver C++ (Tasmota không có sẵn driver ULN2003) |
+| Hộp chạm đáy tủ | IR LM393 (cấp 3.3 V) | `D2` (GPIO 5) | `Switch1` (+ `SwitchMode` phù hợp) |
+| Chiều cao hộp | HC-SR04 | `D4` (GPIO 7) TRIG, `D5` (GPIO 8) ECHO (qua phân áp) | Đọc trong driver C++ |
+| Đèn trạng thái / chiếu sáng | WS2812B (8 LED) | `D8` (GPIO 17) | `WS2812`, `Pixels 8`, `Scheme 0`, lệnh `Led<x>` |
+| Còi | Buzzer qua 2SC1815 | `D9` (GPIO 18) | `Buzzer` → lệnh `Buzzer <số lần>,<độ dài>` |
+| Chốt khóa | ULN2003 IN1–IN4 | `A0` (GPIO 1), `A1` (GPIO 2), `D3` (GPIO 6), `A3` (GPIO 4) | Driver C++ (Tasmota không có sẵn driver ULN2003) |
 
 * **Phân áp ECHO:** ECHO (5 V) — R1 = 1 kΩ — GPIO — R2 = 2 kΩ — GND → ≈ 3.3 V.
-* **Bắt buộc kiểm tra:** đối chiếu tên chân `Dx/Ax` với số GPIO theo **pinout chính thức của YoloUNO**; tránh chân strapping (GPIO 0, 3, 45, 46), chân USB (GPIO 19, 20), chân Flash/PSRAM (GPIO 26–37).
+* **Bắt buộc kiểm tra:** đối chiếu tên chân `Dx/Ax` với số GPIO theo **pinout chính thức của YoloUNO**; tránh chân strapping (GPIO 0, 3, 45, 46), chân USB (GPIO 19, 20), chân Flash/PSRAM (GPIO 26–37). Vì `A2` là GPIO 3 (strapping JTAG), chân IN3 được chuyển sang `D3` (GPIO 6) để tránh hoàn toàn xung đột boot.
 * **Nguồn:** YoloUNO cấp từ củ sạc 5 V – 2 A; giới hạn độ sáng WS2812B ≤ 30 % (`Dimmer 30`); **ngắt điện cuộn dây động cơ sau khi quay xong** (hộp số 28BYJ-48 tự giữ vị trí) để giảm dòng và nhiệt. ESP32-S3-CAM cấp từ USB laptop. **GND chung**.
 
 ### 3.3. Thiết kế sa bàn
@@ -263,6 +263,7 @@ smart-parcel-locker/
 ├── common/protocol.h                      (TV2)
 ├── firmware/
 │   ├── node_tasmota/                      (TV2)
+│   │   ├── platformio_tasmota_cenv.ini    # env:tasmota32s3-locker (YoloUNO)
 │   │   ├── user_config_override.h
 │   │   ├── xdrv_120_locker.ino            # ESP-NOW, HC-SR04, động cơ bước
 │   │   └── berry/autoexec.be              # watchdog heartbeat, hiệu ứng LED

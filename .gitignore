@@ -1,7 +1,10 @@
 # PlatformIO
 .pio/
-.vscode/.browse*
-.vscode/ipch/
+**/.vscode/.browse*
+**/.vscode/ipch/
+**/.vscode/c_cpp_properties.json
+**/.vscode/launch.json
+**/.vscode/extensions.json
 
 # Python
 __pycache__/

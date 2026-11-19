@@ -1,1 +1,1 @@
-"""Event Recorder (N06); API log_event(type, bay, image, meta) (TV3)"""
+"""Event Recorder (N06); API log_event(type, image, meta) (TV3)"""

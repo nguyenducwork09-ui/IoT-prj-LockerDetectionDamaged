@@ -1,1 +1,1 @@
-// Driver Tasmota: ESP-NOW, 2x HC-SR04 (lọc trung vị), động cơ bước, lệnh Latch/LockerCalib (TV2)
+// Driver Tasmota: ESP-NOW, HC-SR04 (lọc trung vị 5 mẫu), động cơ bước 28BYJ-48, lệnh Latch/LockerCalib (TV2)

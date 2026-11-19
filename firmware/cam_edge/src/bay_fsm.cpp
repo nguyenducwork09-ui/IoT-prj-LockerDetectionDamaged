@@ -1,1 +1,1 @@
-// FSM từng ngăn tủ, lưu NVS, hàng đợi mở ngăn — req Mục 4.2 (TV1)
+// FSM trạng thái tủ (1 ngăn), lưu NVS — req Mục 4.2 (TV1)
