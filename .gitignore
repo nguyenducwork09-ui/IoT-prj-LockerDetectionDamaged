@@ -1,0 +1,20 @@
+# PlatformIO
+.pio/
+.vscode/.browse*
+.vscode/ipch/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# Secrets / local data
+.env
+gateway/mosquitto/passwd
+*.db
+*.sqlite
+
+# Dataset & OTA binaries
+dataset/
+*.bin

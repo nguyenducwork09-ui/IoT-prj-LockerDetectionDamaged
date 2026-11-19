@@ -1,0 +1,1 @@
+// Suy luận TinyML EMPTY/BOX_OK/BOX_DAMAGED (TV1)
