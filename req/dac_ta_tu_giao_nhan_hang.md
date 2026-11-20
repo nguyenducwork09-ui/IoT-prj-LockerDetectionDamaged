@@ -127,8 +127,8 @@ stateDiagram-v2
   EMPTY --> OPEN_DEPOSIT : Shipper yêu cầu gửi tại Kiosk hoặc RPC reserveLocker
   OPEN_DEPOSIT --> EMPTY : Hết 60 giây không đặt hàng, khóa lại
   OPEN_DEPOSIT --> VERIFYING : Có hàng ổn định 2 giây
-  VERIFYING --> OCCUPIED : Hộp lành và QR hợp lệ
-  VERIFYING --> REJECTED : Hộp móp hoặc QR sai quá 2 lần
+  VERIFYING --> OCCUPIED : Hộp lành (hoặc hộp móp với hàng thường -> damaged_warning=true)
+  VERIFYING --> REJECTED : Hộp móp với hàng dễ vỡ (fragile=true)
   REJECTED --> EMPTY : Shipper lấy lại hàng, tủ trống
   OCCUPIED --> OPEN_PICKUP : OTP đúng hoặc RPC unlockLocker
   OCCUPIED --> TAMPER : Mất hàng khi đang khóa
@@ -140,7 +140,7 @@ stateDiagram-v2
 | :--- | :--- | :--- | :--- | :--- |
 | `EMPTY` | Khóa | Xanh lá | – | Chờ |
 | `OPEN_DEPOSIT` | Mở cửa | Xanh dương nhấp nháy | 1 tiếng | Đếm 60 s |
-| `VERIFYING` | Mở cửa | Trắng (LED 3–6 chiếu sáng) | – | Chụp, cắt ROI, chạy TinyML; gửi sự kiện yêu cầu Gateway đọc QR (chờ tối đa 5 s) |
+| `VERIFYING` | Mở cửa | Trắng (LED 3–6 chiếu sáng) | – | Chụp, cắt ROI, chạy TinyML (`BOX_OK` / `BOX_DAMAGED` kết hợp cờ `fragile`) |
 | `OCCUPIED` | Khóa | Đỏ | 2 tiếng ngắn | Gateway cấp OTP, gửi Notification |
 | `REJECTED` | Mở cửa | Vàng nhấp nháy | 3 tiếng | Ghi sự kiện, cảnh báo khiếu nại |
 | `OPEN_PICKUP` | Mở cửa | Xanh lá nhấp nháy | 1 tiếng | Chờ lấy hàng |
@@ -156,7 +156,7 @@ stateDiagram-v2
 | Mô hình | MobileNetV1/V2 α nhỏ hoặc FOMO, lượng tử hóa INT8 (Edge Impulse), tăng tốc ESP-NN | OpenCV tiền xử lý (xám, tăng tương phản) + `pyzbar` giải mã QR |
 | Đầu ra | `box_class ∈ {EMPTY, BOX_OK, BOX_DAMAGED}`, `box_conf` | `qr_code`, `qr_valid` (so với mã vận đơn shipper đã nhập) |
 | Mục tiêu | Độ chính xác ≥ 85 %, thời gian suy luận ≤ 300 ms | Tỉ lệ đọc QR ≥ 95 % ở điều kiện sa bàn |
-| Kết hợp | **Khóa tủ khi `BOX_OK` (conf ≥ 0.7) và `qr_valid = true`**; `BOX_DAMAGED` → `REJECTED`; conf thấp → chụp lại tối đa 2 lần | |
+| Kết hợp | **Khóa tủ khi `BOX_OK` (conf ≥ 0.7)**; nếu `BOX_DAMAGED`: hàng dễ vỡ (`fragile=true`) → `REJECTED`, hàng thường (`fragile=false`) → vẫn `OCCUPIED` kèm `damaged_warning=true` + lưu ảnh bằng chứng; QR hợp lệ được xác thực tại Kiosk trước khi mở tủ | |
 
 ### 4.4. Thu thập dữ liệu & huấn luyện (T05)
 * **Công cụ tự xây dựng:** trang `/dataset` trên Webserver CAM có nút gán nhãn (`EMPTY / BOX_OK / BOX_DAMAGED`) + script `collect_dataset.py` trên Gateway gọi `/capture?roi=1` và lưu ảnh vào thư mục theo nhãn.
@@ -175,8 +175,9 @@ stateDiagram-v2
 | `/roi` | Kéo-thả khung ROI của tủ trên `<canvas>`, lưu NVS |
 | `/dataset` | Chụp và gán nhãn dữ liệu huấn luyện |
 | `/capture` | Trả ảnh JPEG (`?roi=1` để lấy ảnh đã cắt theo ROI) |
+| `/wifi` | Quét mạng Wi-Fi (`/wifi/scan`), nhập SSID/mật khẩu lưu NVS hoặc xóa về AP |
 | `/update` | Nạp firmware `.bin` qua trình duyệt |
-| *Lần đầu khởi động* | Phát Wi-Fi AP `LOCKER_CAM_xxxx` (`192.168.4.1`) để nhập SSID/mật khẩu |
+| *Lần đầu / giữ BOOT 3s* | Phát Wi-Fi AP `LOCKER_CAM_SETUP` (`192.168.4.1`) để cấu hình Wi-Fi qua `/wifi` |
 
 ### 4.7. Cập nhật firmware OTA (T14)
 * **ESP32-S3-CAM:** bảng phân vùng `default_16MB.csv` (`app0` / `app1`). Nhận Shared Attributes `fw_title`, `fw_version`, `fw_checksum`, `fw_size` từ CoreIOT (qua Gateway) → tải firmware → kiểm tra checksum → chuyển phân vùng boot → khởi động lại → báo `fw_state` (`DOWNLOADING → VERIFIED → UPDATED` hoặc `FAILED`). Dự phòng: `/update`.
@@ -233,9 +234,9 @@ typedef struct __attribute__((packed)) {
 | `tele/locker_node/SENSOR` | YoloUNO → GW | Chuẩn Tasmota: `Locker.Height`, `Locker.Present`, `Locker.Latch` |
 | `tele/locker_node/LWT` | YoloUNO → GW | `Online` / `Offline` |
 | `cmnd/locker_node/<lệnh>` | GW → YoloUNO | Chỉ bảo trì: `OtaUrl`, `Upgrade`, `LockerCalib`, `Latch` (dự phòng) |
-| `local/locker_cam/state` | CAM → GW | `{"state":"OCCUPIED","box_class":"BOX_OK","box_conf":0.93,"height_cm":8.5}` |
+| `local/locker_cam/state` | CAM → GW | `{"state":"OCCUPIED","box_class":"BOX_OK","box_conf":0.93,"damaged_warning":false,"height_cm":8.5}` |
 | `local/locker_cam/event` | CAM → GW | `{"event":"NEED_QR","seq":42}` |
-| `local/locker_cam/cmd` | GW → CAM | `{"method":"unlockLocker","params":{},"id":17}` / `{"method":"qrResult","params":{"valid":true}}` |
+| `local/locker_cam/cmd` | GW → CAM | `{"method":"reserveLocker","params":{"fragile":false},"id":16}` / `{"method":"unlockLocker","params":{},"id":17}` |
 | `local/locker_cam/rpc_resp` | CAM → GW | `{"id":17,"result":"ok"}` |
 | `local/gateway/status` | GW (LWT) | `online` / `offline` |
 

@@ -15,6 +15,7 @@ __pycache__/
 # Secrets / local data
 .env
 gateway/mosquitto/passwd
+firmware/cam_edge/include/wifi_secrets.h
 *.db
 *.sqlite
 
