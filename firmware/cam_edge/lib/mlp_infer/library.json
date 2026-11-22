@@ -1,0 +1,11 @@
+{
+  "name": "mlp_infer",
+  "version": "1.0.0",
+  "description": "Suy luan MLP (Dense+ReLU, int8/float) cho model sinh boi MLP/mainModel.py",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  }
+}

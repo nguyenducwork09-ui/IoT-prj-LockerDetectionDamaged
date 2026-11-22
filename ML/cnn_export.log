@@ -1,0 +1,38 @@
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1795331504.814779   27164 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1795331507.865639   27164 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING:tensorflow:TensorFlow GPU support is not available on native Windows for TensorFlow >= 2.11. Even if CUDA/cuDNN are installed, GPU will not be used. Please use WSL2 or the TensorFlow-DirectML plugin.
+fully_quantize: 0, inference_type: 6, input_inference_type: FLOAT32, output_inference_type: FLOAT32
+C:\study\bku\261\IoT\prj\.venv\lib\site-packages\tensorflow\lite\python\interpreter.py:457: UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+INFO: Created TensorFlow Lite XNNPACK delegate for CPU.
+  giữ float: DEPTHWISE_CONV_2D  rmse/scale 1.02  box_cnn_1/mobilenetv2_0.35_96_1/expanded_conv_depthwise_relu_1/Relu6;b
+  giữ float: DEPTHWISE_CONV_2D  rmse/scale 0.75  box_cnn_1/mobilenetv2_0.35_96_1/block_2_depthwise_relu_1/Relu6;box_cnn
+fully_quantize: 0, inference_type: 6, input_inference_type: FLOAT32, output_inference_type: FLOAT32
+fully_quantize: 0, inference_type: 6, input_inference_type: FLOAT32, output_inference_type: FLOAT32
+TFLite: 626 KB | input float32 (scale 1 zp 0) | output float32 | float 2 lớp | ops: ADD, CONV_2D, DEPTHWISE_CONV_2D, DEQUANTIZE, FULLY_CONNECTED, MEAN, MUL, QUANTIZE, SOFTMAX
+
+[valid (TFLite INT8)] accuracy 0.797  macro-F1 0.793
+   BOX_OK       precision 0.862  recall 0.690  f1 0.766  (n=271)
+   BOX_DAMAGED  precision 0.757  recall 0.897  f1 0.821  (n=292)
+   ma trận nhầm lẫn (hàng = thật, cột = đoán): EMPTY  BOX_OK  BOX_DAMAGED
+   EMPTY        [0, 0, 0]
+   BOX_OK       [0, 187, 84]
+   BOX_DAMAGED  [0, 30, 262]
+
+[test (TFLite INT8)] accuracy 0.811  macro-F1 0.807
+   BOX_OK       precision 0.883  recall 0.699  f1 0.780  (n=259)
+   BOX_DAMAGED  precision 0.768  recall 0.915  f1 0.835  (n=282)
+   ma trận nhầm lẫn (hàng = thật, cột = đoán): EMPTY  BOX_OK  BOX_DAMAGED
+   EMPTY        [0, 0, 0]
+   BOX_OK       [0, 181, 78]
+   BOX_DAMAGED  [0, 24, 258]
+
+Đã lưu: MLP\model_cnn\box_cnn_int8.tflite, MLP\model_cnn\model.meta, MLP\model_cnn\cnn_model_data.h
+Đã chép model.tflite + model.meta vào firmware\cam_edge\data  ->  nạp lên board: cd firmware/cam_edge && pio run -t uploadfs
+LƯU Ý: dataset dùng engine 'opencv' (grabcut) -> ESP32 không cắt hộp giống hệt lúc train; model thật cho ESP32 cần dataset build bằng --engine c / --locate background.

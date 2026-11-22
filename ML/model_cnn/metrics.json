@@ -1,0 +1,143 @@
+{
+  "valid": {
+    "accuracy": 0.8224,
+    "macro_f1": 0.8225,
+    "per_class": {
+      "BOX_OK": {
+        "precision": 0.811,
+        "recall": 0.823,
+        "f1": 0.817,
+        "support": 271
+      },
+      "BOX_DAMAGED": {
+        "precision": 0.833,
+        "recall": 0.822,
+        "f1": 0.828,
+        "support": 292
+      }
+    },
+    "confusion_matrix": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        223,
+        48
+      ],
+      [
+        0,
+        52,
+        240
+      ]
+    ]
+  },
+  "test": {
+    "accuracy": 0.8226,
+    "macro_f1": 0.8225,
+    "per_class": {
+      "BOX_OK": {
+        "precision": 0.808,
+        "recall": 0.826,
+        "f1": 0.817,
+        "support": 259
+      },
+      "BOX_DAMAGED": {
+        "precision": 0.837,
+        "recall": 0.819,
+        "f1": 0.828,
+        "support": 282
+      }
+    },
+    "confusion_matrix": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        214,
+        45
+      ],
+      [
+        0,
+        51,
+        231
+      ]
+    ]
+  },
+  "test_baseline_majority": 0.5213,
+  "valid_int8": {
+    "accuracy": 0.7975,
+    "macro_f1": 0.7935,
+    "per_class": {
+      "BOX_OK": {
+        "precision": 0.862,
+        "recall": 0.69,
+        "f1": 0.766,
+        "support": 271
+      },
+      "BOX_DAMAGED": {
+        "precision": 0.757,
+        "recall": 0.897,
+        "f1": 0.821,
+        "support": 292
+      }
+    },
+    "confusion_matrix": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        187,
+        84
+      ],
+      [
+        0,
+        30,
+        262
+      ]
+    ]
+  },
+  "test_int8": {
+    "accuracy": 0.8115,
+    "macro_f1": 0.8075,
+    "per_class": {
+      "BOX_OK": {
+        "precision": 0.883,
+        "recall": 0.699,
+        "f1": 0.78,
+        "support": 259
+      },
+      "BOX_DAMAGED": {
+        "precision": 0.768,
+        "recall": 0.915,
+        "f1": 0.835,
+        "support": 282
+      }
+    },
+    "confusion_matrix": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        181,
+        78
+      ],
+      [
+        0,
+        24,
+        258
+      ]
+    ]
+  }
+}

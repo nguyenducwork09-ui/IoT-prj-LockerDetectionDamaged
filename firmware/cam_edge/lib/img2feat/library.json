@@ -1,0 +1,11 @@
+{
+  "name": "img2feat",
+  "version": "1.0.0",
+  "description": "Anh camera -> vector dac trung chuan hoa (ban C cua MLP/imgToDF.py, engine c)",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  }
+}

@@ -1,0 +1,9 @@
+# TỰ SINH bởi MLP/cnnModel.py export – đi kèm model.tflite
+version=20261122-141218
+labels=EMPTY,BOX_OK,BOX_DAMAGED
+preproc_hash=0x6500BED9
+input_size=96
+input_type=float32
+engine=opencv
+float_layers=2
+test_accuracy=0.8115
