@@ -25,3 +25,6 @@ dataset/
 Damaged Package Detection.v2i.folder/
 MLP/data/
 MLP/build/
+
+# Ảnh bằng chứng QR (gateway/ai/qr_service.py)
+gateway/evidence/

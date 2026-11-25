@@ -5,7 +5,8 @@
 //
 // Lưu ý về dữ liệu train hiện tại (ML/model_cnn/metrics.json):
 //   - Lớp EMPTY có 0 mẫu -> CNN không biết "ngăn trống". Ngăn trống được nhận ra bằng trừ ảnh nền
-//     (img2feat, sau POST /calib) hoặc cảm biến IR + siêu âm của YoloUNO.
+//     (img2feat, sau POST /calib) hoặc cảm biến IR + siêu âm của YoloUNO; đầu ra EMPTY của CNN bị bỏ qua.
+//     Khi train lại có đủ ảnh ngăn trống thì bỏ đoạn chuẩn hóa 2 lớp trong tinyml_classify().
 //   - Dataset cắt hộp bằng grabcut (OpenCV) – ESP32 cắt bằng trừ nền / cả ROI, ảnh vào CNN sẽ hơi khác lúc train.
 #include "tinyml.h"
 
@@ -200,8 +201,14 @@ bool tinyml_classify(TinymlResult *r) {
     r->cls = TINYML_EMPTY;            // trừ nền không thấy vật gì -> ngăn trống
     r->probs[TINYML_EMPTY] = 1.f;
   } else {
-    r->cls = cnn_predict(s_crop, r->probs);
-    if (r->cls < 0) return false;
+    if (cnn_predict(s_crop, r->probs) < 0) return false;
+    // Lớp EMPTY của model chưa từng có mẫu train (metrics.json) -> đầu ra EMPTY vô nghĩa.
+    // Có vật trong ngăn (cảm biến/trừ nền đã xác nhận) -> chỉ so BOX_OK vs BOX_DAMAGED, chuẩn hóa lại tổng = 1.
+    const float ok = r->probs[TINYML_BOX_OK], dmg = r->probs[TINYML_BOX_DAMAGED], s = ok + dmg;
+    r->probs[TINYML_EMPTY] = 0.f;
+    r->probs[TINYML_BOX_OK] = s > 0.f ? ok / s : 0.5f;
+    r->probs[TINYML_BOX_DAMAGED] = s > 0.f ? dmg / s : 0.5f;
+    r->cls = r->probs[TINYML_BOX_DAMAGED] > r->probs[TINYML_BOX_OK] ? TINYML_BOX_DAMAGED : TINYML_BOX_OK;
   }
   r->conf = r->probs[r->cls];
   r->ms_capture = t1 - t0;

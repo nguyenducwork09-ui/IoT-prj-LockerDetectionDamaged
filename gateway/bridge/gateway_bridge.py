@@ -23,6 +23,12 @@ from coreiot_client import CoreIOTClient
 from offline_buffer import OfflineBuffer
 from ota_server import start_ota_server_background
 
+# Đọc QR vận đơn khi CAM gửi NEED_QR (gateway/ai/qr_service.py)
+_AI_DIR = _THIS_DIR.parent / "ai"
+if str(_AI_DIR) not in sys.path:
+    sys.path.insert(0, str(_AI_DIR))
+from qr_service import QrService
+
 DEV_LOCKER = "LOCKER_01"
 DEV_NODE   = "LOCKER_NODE"
 DEV_CAM    = "LOCKER_CAM"
@@ -62,6 +68,9 @@ class LockerGatewayBridge:
             "occupied_since": 0,
         }
         self._pending_rpc: dict[int, str] = {}
+        self._cam_ip = ""   # cập nhật từ local/locker_cam/state
+
+        self.qr = QrService(publish=lambda topic, payload: self.local.publish(topic, payload, qos=1))
 
         self.buffer = OfflineBuffer(self.buffer_db)
         self.coreiot = CoreIOTClient(
@@ -187,6 +196,8 @@ class LockerGatewayBridge:
         elif topic == "local/locker_cam/state":
             self._handle_cam_state(data)
         elif topic == "local/locker_cam/event":
+            if data.get("event") == "NEED_QR":
+                self.qr.handle_need_qr(data, self._cam_ip)   # chạy thread riêng, trả qrResult về CAM
             self.coreiot.send_telemetry(DEV_LOCKER, data)
         elif topic == "local/locker_cam/rpc_resp":
             self._handle_cam_rpc_resp(data)
@@ -259,6 +270,9 @@ class LockerGatewayBridge:
             },
         )
 
+        if data.get("ip"):
+            self._cam_ip = str(data["ip"])
+
         fsm_state = str(data.get("state", "EMPTY"))
         now_ms = int(time.time() * 1000)
         with self._lock:
@@ -275,6 +289,8 @@ class LockerGatewayBridge:
             self._state["box_conf"] = float(data.get("box_conf", 0.0))
             self._state["fragile"] = bool(data.get("fragile", False))
             self._state["damaged_warning"] = bool(data.get("damaged_warning", False))
+            if "qr_valid" in data:
+                self._state["qr_valid"] = data["qr_valid"]   # true / false / "UNVERIFIED" / null
             if "height_cm" in data:
                 self._state["height_cm"] = float(data["height_cm"])
 
