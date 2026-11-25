@@ -19,9 +19,9 @@
 #define CNN_MODEL_N_OUTPUT          3
 #define CNN_MODEL_INPUT_IS_INT8     0
 #define CNN_MODEL_OUTPUT_IS_INT8    0
-#define CNN_MODEL_INPUT_SCALE       1f
+#define CNN_MODEL_INPUT_SCALE       1.0f
 #define CNN_MODEL_INPUT_ZERO_POINT  (0)
-#define CNN_MODEL_OUTPUT_SCALE      1f
+#define CNN_MODEL_OUTPUT_SCALE      1.0f
 #define CNN_MODEL_OUTPUT_ZERO_POINT (0)
 #define CNN_MODEL_PREPROC_HASH      0x6500BED9u   /* phải khớp I2F_PARAM_HASH */
 

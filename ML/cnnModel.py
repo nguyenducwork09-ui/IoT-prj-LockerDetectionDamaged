@@ -370,6 +370,11 @@ def write_c_header(tfl: bytes, cfg: dict, info: dict, path: Path) -> Path:
     (in_s, in_zp), (out_s, out_zp), (in_t, out_t) = info["inq"], info["outq"], info["io"]
     in_int8, out_int8 = int(in_t == "int8"), int(out_t == "int8")
     fl = "".join(f" *   - {n[:110]}\n" for n in info["float_layers"])
+
+    def cf(x: float) -> str:   # literal float C hợp lệ: 1 -> "1.0f" ("1f" là lỗi cú pháp C)
+        s = f"{float(x):.9g}"
+        return (s if any(ch in s for ch in ".e") else s + ".0") + "f"
+    in_s, out_s = cf(in_s), cf(out_s)
     txt = f"""/* TỰ SINH bởi MLP/cnnModel.py export – KHÔNG sửa tay.
  * MobileNetV2 alpha={cfg['alpha']} | đầu vào {cfg['size']}x{cfg['size']}x1 xám ({in_t}) | {len(tfl)} byte | TFLite INT8
  * Dữ liệu: {cfg['data']} | epoch tốt nhất {cfg['best_epoch']}
@@ -388,9 +393,9 @@ def write_c_header(tfl: bytes, cfg: dict, info: dict, path: Path) -> Path:
 #define CNN_MODEL_N_OUTPUT          {len(cfg['labels'])}
 #define CNN_MODEL_INPUT_IS_INT8     {in_int8}
 #define CNN_MODEL_OUTPUT_IS_INT8    {out_int8}
-#define CNN_MODEL_INPUT_SCALE       {in_s:.9g}f
+#define CNN_MODEL_INPUT_SCALE       {in_s}
 #define CNN_MODEL_INPUT_ZERO_POINT  ({in_zp})
-#define CNN_MODEL_OUTPUT_SCALE      {out_s:.9g}f
+#define CNN_MODEL_OUTPUT_SCALE      {out_s}
 #define CNN_MODEL_OUTPUT_ZERO_POINT ({out_zp})
 #define CNN_MODEL_PREPROC_HASH      0x{cfg['preproc_hash']:08X}u   /* phải khớp I2F_PARAM_HASH */
 

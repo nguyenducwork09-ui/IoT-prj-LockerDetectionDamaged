@@ -1,3 +1,4 @@
+"""Kiosk Streamlit: gửi hàng, nhập OTP, trạng thái tủ (TV3)"""
 """
 Kiosk Streamlit: Giao diện Cảm ứng Local tại Tủ Giao Nhận Hàng (TV3)
 - Tiêu chí T10 (1.0 điểm): Giao diện local trên Gateway

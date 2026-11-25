@@ -1,0 +1,8 @@
+paho-mqtt>=2.0.0
+python-dotenv>=1.0.0
+# gateway/ai/qr_reader.py (đọc QR vận đơn từ ảnh /capture của LOCKER_CAM)
+opencv-python>=4.8
+numpy>=1.24
+requests>=2.31
+# tùy chọn: tăng tỉ lệ đọc QR; trên Windows cần Visual C++ 2013 Redistributable (x64)
+pyzbar>=0.1.9

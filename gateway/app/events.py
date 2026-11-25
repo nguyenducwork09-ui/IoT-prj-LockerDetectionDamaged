@@ -1,3 +1,4 @@
+"""Event Recorder (N06); API log_event(type, image, meta) (TV3)"""
 """
 Event Recorder (N06 - Điểm Nâng Cao +1.0) & Audit Dashboard (TV3)
 - Ghi nhận và lưu vết 8 loại sự kiện giao nhận và an ninh theo Mục 7 Đặc tả BTL

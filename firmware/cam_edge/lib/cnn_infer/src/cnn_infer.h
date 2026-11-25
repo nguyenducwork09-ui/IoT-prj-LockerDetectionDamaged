@@ -1,7 +1,9 @@
 /*
  * cnn_infer – chạy model CNN (.tflite) đọc từ LittleFS bằng TensorFlow Lite Micro (+ ESP-NN).
  *
- * Model KHÔNG nằm trong firmware: file /model.tflite (+ /model.meta) trên phân vùng LittleFS.
+ * 2 cách nạp model:
+ *   - cnn_load():     file /model.tflite (+ /model.meta) trên LittleFS – đổi model không cần nạp lại firmware
+ *   - cnn_load_mem(): mảng nhúng trong firmware (ML/model_cnn/cnn_model_data.h)
  *   -> đổi model chỉ cần ghi file mới (uploadfs, HTTP upload, OTA dữ liệu) rồi gọi cnn_load() lại,
  *      không phải build/nạp lại firmware.
  *
@@ -53,6 +55,12 @@ typedef struct {
 /* Nạp (hoặc nạp lại) model. meta_path có thể NULL. LittleFS phải được mount trước
  * (LittleFS.begin()). Model cũ chỉ bị thay khi model mới nạp THÀNH CÔNG. */
 int cnn_load(const char *model_path, const char *meta_path);
+
+/* Nạp model nằm sẵn trong bộ nhớ – vd mảng cnn_model_tflite[] của cnn_model_data.h (nằm trong flash).
+ * Buffer KHÔNG được copy: phải tồn tại suốt thời gian dùng model (mảng static const là đạt).
+ * labels/version có thể NULL; preproc_hash = CNN_MODEL_PREPROC_HASH (0 nếu không có). */
+int cnn_load_mem(const uint8_t *model, size_t len, const char *const *labels, int n_labels,
+                 const char *version, uint32_t preproc_hash);
 
 /* Phân loại 1 ảnh xám uint8 kích thước input_size x input_size (row-major).
  * probs: n_classes float (có thể NULL). Trả về chỉ số lớp lớn nhất, hoặc mã lỗi âm. */

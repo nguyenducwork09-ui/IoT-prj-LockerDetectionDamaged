@@ -20,7 +20,7 @@ namespace {
 using Resolver = tflite::MicroMutableOpResolver<14>;
 
 struct Slot {                                   // 1 model đã nạp
-    uint8_t *model_buf = nullptr;
+    uint8_t *model_buf = nullptr;               // chỉ != nullptr khi slot sở hữu buffer (nạp từ file)
     uint8_t *arena = nullptr;
     tflite::MicroInterpreter *interp = nullptr;
     alignas(tflite::MicroInterpreter) uint8_t interp_mem[sizeof(tflite::MicroInterpreter)];
@@ -108,27 +108,13 @@ void parse_meta(const char *path, cnn_info_t &info)
     f.close();
 }
 
-}  // namespace
-
-extern "C" int cnn_load(const char *model_path, const char *meta_path)
+// Phần chung của cnn_load / cnn_load_mem: dựng interpreter cho model ở `buf` (đã nằm trong bộ nhớ).
+// Thành công -> đổi sang slot idx. Lỗi -> giải phóng slot, model cũ vẫn chạy.
+int activate_slot(int idx, const uint8_t *buf, size_t n, const char *meta_path, uint32_t t0)
 {
-    if (!model_path) return CNN_ERR_ARG;
-    uint32_t t0 = millis();
-    int idx = (g_active == 0) ? 1 : 0;          // nạp vào slot rảnh, chỉ đổi khi thành công
     Slot &s = g_slots[idx];
-    free_slot(s);
-
-    File f = LittleFS.open(model_path, "r");
-    if (!f) return CNN_ERR_FS;
-    size_t n = f.size();
-    if (n < 64) { f.close(); return CNN_ERR_MODEL; }
-    s.model_buf = (uint8_t *)psram_alloc(n);
-    if (!s.model_buf) { f.close(); return CNN_ERR_NOMEM; }
-    size_t got = f.read(s.model_buf, n);
-    f.close();
-    if (got != n || memcmp(s.model_buf + 4, "TFL3", 4) != 0) { free_slot(s); return CNN_ERR_MODEL; }
-
-    const tflite::Model *model = tflite::GetModel(s.model_buf);
+    if (n < 64 || memcmp(buf + 4, "TFL3", 4) != 0) { free_slot(s); return CNN_ERR_MODEL; }
+    const tflite::Model *model = tflite::GetModel(buf);
     if (model->version() != TFLITE_SCHEMA_VERSION) { free_slot(s); return CNN_ERR_MODEL; }
 
     s.arena = (uint8_t *)psram_alloc(CNN_ARENA_BYTES);
@@ -156,6 +142,47 @@ extern "C" int cnn_load(const char *model_path, const char *meta_path)
     int old = g_active;
     g_active = idx;                              // đổi sang model mới
     if (old >= 0) free_slot(g_slots[old]);
+    return CNN_OK;
+}
+
+}  // namespace
+
+extern "C" int cnn_load(const char *model_path, const char *meta_path)
+{
+    if (!model_path) return CNN_ERR_ARG;
+    uint32_t t0 = millis();
+    int idx = (g_active == 0) ? 1 : 0;          // nạp vào slot rảnh, chỉ đổi khi thành công
+    Slot &s = g_slots[idx];
+    free_slot(s);
+
+    File f = LittleFS.open(model_path, "r");
+    if (!f) return CNN_ERR_FS;
+    size_t n = f.size();
+    if (n < 64) { f.close(); return CNN_ERR_MODEL; }
+    s.model_buf = (uint8_t *)psram_alloc(n);
+    if (!s.model_buf) { f.close(); return CNN_ERR_NOMEM; }
+    size_t got = f.read(s.model_buf, n);
+    f.close();
+    if (got != n) { free_slot(s); return CNN_ERR_MODEL; }
+    return activate_slot(idx, s.model_buf, n, meta_path, t0);
+}
+
+extern "C" int cnn_load_mem(const uint8_t *model, size_t len, const char *const *labels, int n_labels,
+                            const char *version, uint32_t preproc_hash)
+{
+    if (!model) return CNN_ERR_ARG;
+    uint32_t t0 = millis();
+    int idx = (g_active == 0) ? 1 : 0;
+    free_slot(g_slots[idx]);                     // model_buf = nullptr: buffer thuộc người gọi (flash)
+    int rc = activate_slot(idx, model, len, nullptr, t0);
+    if (rc != CNN_OK) return rc;
+    cnn_info_t &info = g_slots[idx].info;        // điền thông tin thay cho model.meta
+    for (int k = 0; labels && k < n_labels && k < CNN_MAX_CLASSES; k++) {
+        strncpy(info.labels[k], labels[k], sizeof(info.labels[k]) - 1);
+        info.labels[k][sizeof(info.labels[k]) - 1] = 0;
+    }
+    if (version) strncpy(info.version, version, sizeof(info.version) - 1);
+    info.preproc_hash = preproc_hash;
     return CNN_OK;
 }
 
