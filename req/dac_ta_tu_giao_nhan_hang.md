@@ -76,7 +76,7 @@ Xây dựng mô hình tủ **1 ngăn** có khả năng:
 ### 3.2. Phân bổ chân YoloUNO (cấu hình trong Tasmota)
 | Chức năng | Linh kiện | Chân YoloUNO | Cấu hình |
 | :--- | :--- | :--- | :--- |
-| Hộp chạm đáy tủ | IR LM393 (cấp 3.3 V) | `D2` (GPIO 5) | `Switch1` (+ `SwitchMode` phù hợp) |
+| Hộp chạm đáy tủ | IR LM393 (cấp 3.3 V) | `D2` (GPIO 5) | Đọc trực tiếp trong driver C++ (`xdrv_120_locker.ino`, không gán `Switch1` trong Tasmota) |
 | Chiều cao hộp | HC-SR04 | `D4` (GPIO 7) TRIG, `D5` (GPIO 8) ECHO (qua phân áp) | Đọc trong driver C++ |
 | Đèn trạng thái / chiếu sáng | WS2812B (8 LED) | `D8` (GPIO 17) | `WS2812`, `Pixels 8`, `Scheme 0`, lệnh `Led<x>` |
 | Còi | Buzzer qua 2SC1815 | `D9` (GPIO 18) | `Buzzer` → lệnh `Buzzer <số lần>,<độ dài>` |

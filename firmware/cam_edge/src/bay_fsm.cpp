@@ -1,5 +1,6 @@
 // FSM trạng thái tủ (1 ngăn), lưu NVS — hỗ trợ cơ chế "Nhận có điều kiện" (damaged_warning + fragile) (TV1)
 #include "bay_fsm.h"
+#include "espnow_link.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -30,6 +31,44 @@ static void save_state_nvs() {
   prefs.end();
 }
 
+// Phát lệnh chấp hành (chốt, LED, còi) sang YoloUNO qua ESP-NOW theo bảng Mục 4.2 đặc tả
+static void apply_state_actuators(LockerState st) {
+  switch (st) {
+    case LockerState::EMPTY:
+      espnow_link_latch(false);         // Khóa
+      espnow_link_led(0x00FF00);        // Xanh lá
+      break;
+    case LockerState::OPEN_DEPOSIT:
+      espnow_link_latch(true);          // Mở cửa
+      espnow_link_led(0x0066FF);        // Xanh dương
+      espnow_link_buzzer(1);            // 1 tiếng bíp
+      break;
+    case LockerState::VERIFYING:
+      espnow_link_led(0xFFFFFF);        // Trắng chiếu sáng lòng tủ khi chụp
+      break;
+    case LockerState::OCCUPIED:
+      espnow_link_latch(false);         // Khóa
+      espnow_link_led(0xFF0000);        // Đỏ
+      espnow_link_buzzer(2);            // 2 tiếng ngắn
+      break;
+    case LockerState::REJECTED:
+      espnow_link_latch(true);          // Mở cửa cho lấy lại
+      espnow_link_led(0xFFAA00);        // Vàng cam
+      espnow_link_buzzer(3);            // 3 tiếng cảnh báo
+      break;
+    case LockerState::OPEN_PICKUP:
+      espnow_link_latch(true);          // Mở cửa
+      espnow_link_led(0x00FF66);        // Xanh lá sáng
+      espnow_link_buzzer(1);            // 1 tiếng
+      break;
+    case LockerState::TAMPER:
+      espnow_link_latch(false);         // Giữ khóa
+      espnow_link_led(0xFF0000);        // Đỏ
+      espnow_link_buzzer(5);            // Còi báo động
+      break;
+  }
+}
+
 static void transition_to(LockerState next, uint32_t now_ms) {
   if (s_snap.state == next) return;
   Serial.printf("[FSM] %s -> %s (fragile=%d, dmg_warn=%d)\n",
@@ -40,6 +79,7 @@ static void transition_to(LockerState next, uint32_t now_ms) {
   s_snap.state = next;
   s_state_entered_ms = now_ms;
   save_state_nvs();
+  apply_state_actuators(next);
 }
 
 const char *bay_fsm_state_name(LockerState s) {

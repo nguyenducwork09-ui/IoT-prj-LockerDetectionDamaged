@@ -1,7 +1,9 @@
 // Webserver cục bộ trên LOCKER_CAM: /, /capture, /roi, /dataset, /wifi (TV1)
 #include "web_server.h"
 #include "bay_fsm.h"
+#include "espnow_link.h"
 #include "camera.h"
+#include "mqtt_link.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -58,17 +60,35 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   <a class="btn" href="/roi">Căn khung ROI (/roi)</a>
   <a class="btn" href="/dataset">Xem thử ROI (/dataset)</a>
   <a class="btn" href="/wifi">Cấu hình Wi-Fi (/wifi)</a>
+  <a class="btn" href="/mqtt">Cấu hình MQTT (/mqtt)</a>
   <a class="btn" href="/capture" target="_blank">Ảnh gốc (/capture)</a>
   <a class="btn" href="/capture?roi=1" target="_blank">Ảnh ROI (/capture?roi=1)</a>
+  <a class="btn" href="/espnow" target="_blank">Trạng thái ESP-NOW (/espnow)</a>
   <button onclick="refreshImg()">Chụp lại</button>
+</div>
+<div style="margin-top:8px;padding:8px;border:1px solid #333;border-radius:6px;background:#18181b">
+  <div class="meta" style="margin-bottom:6px">Bảng test nhanh Phần cứng & FSM (ESP-NOW -> YoloUNO):</div>
+  <button onclick="fsmAct('reserve',0)">1. Mở gửi hàng (Thường)</button>
+  <button onclick="fsmAct('reserve',1)">1b. Mở gửi hàng (Dễ vỡ)</button>
+  <button onclick="fsmAct('ai_ok',0)">2a. Giả lập AI: BOX_OK</button>
+  <button onclick="fsmAct('ai_dmg',0)">2b. Giả lập AI: BOX_DAMAGED</button>
+  <button onclick="fsmAct('unlock',0)">3. Mở lấy hàng (OTP đúng)</button>
+  <button onclick="fsmAct('reset',0)" style="background:#dc2626">Reset về EMPTY</button>
 </div>
 <p><img id="preview" src="/capture" alt="preview"></p>
 <script>
 function refreshImg(){document.getElementById('preview').src='/capture?t='+Date.now();}
-fetch('/status').then(r=>r.json()).then(d=>{
-  document.getElementById('info').textContent =
-    `IP: ${d.ip} | PSRAM trống: ${(d.psram_free/1048576).toFixed(2)} MB | Khung: ${d.w}x${d.h} | ROI: (${d.roi.x}, ${d.roi.y}, ${d.roi.w}, ${d.roi.h})`;
-});
+function loadInfo(){
+  fetch('/status').then(r=>r.json()).then(d=>{
+    document.getElementById('info').textContent =
+      `FSM: ${d.fsm_state} (fragile=${d.fragile}, warn=${d.damaged_warning}) | MQTT: ${d.mqtt_connected?'OK ('+d.mqtt_host+')':'OFF'} | IP: ${d.ip} | PSRAM: ${(d.psram_free/1048576).toFixed(2)} MB | Khung: ${d.w}x${d.h} | ROI: (${d.roi.x},${d.roi.y},${d.roi.w},${d.roi.h})`;
+  });
+}
+function fsmAct(act,fragile){
+  fetch(`/fsm?action=${act}&fragile=${fragile}`,{method:'POST'}).then(r=>r.json()).then(()=>loadInfo());
+}
+loadInfo();
+setInterval(loadInfo, 2000);
 </script></body></html>)HTML";
 
 static const char ROI_HTML[] PROGMEM = R"HTML(<!doctype html>
@@ -228,6 +248,66 @@ function resetWifi(){
 }
 </script></body></html>)HTML";
 
+static const char MQTT_HTML[] PROGMEM = R"HTML(<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cấu hình MQTT — LOCKER_CAM</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:560px;margin:20px auto;padding:0 12px;background:#111;color:#eee}
+  label{display:block;margin-top:12px;font-size:14px;color:#cbd5e1}
+  input{width:100%;box-sizing:border-box;padding:9px 10px;margin-top:4px;background:#1f2937;color:#fff;border:1px solid #374151;border-radius:6px}
+  button,a.btn{display:inline-block;padding:8px 14px;margin:12px 6px 4px 0;background:#2563eb;color:#fff;text-decoration:none;border:0;border-radius:6px;cursor:pointer;font-size:14px}
+  a.sec{background:#4b5563}
+  button.danger{background:#dc2626}
+  .msg{margin-top:12px;padding:10px;border-radius:6px;background:#1e293b;display:none}
+</style></head><body>
+<h2>Cấu hình MQTT LAN (PC Gateway)</h2>
+<p id="cur" style="color:#9ca3af;font-size:14px">Đang kiểm tra...</p>
+<div><a class="btn sec" href="/">Trang chủ</a></div>
+<form onsubmit="saveMqtt(event)">
+  <label>IP / Host Mosquitto trên Laptop
+    <input id="host" required placeholder="vd: 10.42.183.104">
+  </label>
+  <label>Cổng (Port)
+    <input id="port" type="number" value="1883" required>
+  </label>
+  <label>Username
+    <input id="user" placeholder="vd: locker (để trống nếu không xác thực)">
+  </label>
+  <label>Password
+    <input id="pass" type="password" placeholder="Nhập mật khẩu mới (để trống nếu giữ/không dùng)">
+  </label>
+  <div>
+    <button type="submit">Lưu & Kết nối MQTT</button>
+    <button type="button" class="danger" onclick="clearMqtt()">Xóa cấu hình MQTT</button>
+  </div>
+</form>
+<div id="msg" class="msg"></div>
+<script>
+function showMsg(t){ const m=document.getElementById('msg'); m.textContent=t; m.style.display='block'; }
+function loadMqtt(){
+  fetch('/mqtt/config').then(r=>r.json()).then(d=>{
+    document.getElementById('cur').textContent =
+      `Trạng thái: ${d.connected ? 'ĐÃ KẾT NỐI' : 'Chưa kết nối'} | Broker: ${d.host || '(chưa đặt)'}:${d.port}`;
+    if(d.host) document.getElementById('host').value = d.host;
+    if(d.port) document.getElementById('port').value = d.port;
+    if(d.user) document.getElementById('user').value = d.user;
+  });
+}
+function saveMqtt(e){
+  e.preventDefault();
+  const body = `host=${encodeURIComponent(document.getElementById('host').value.trim())}`
+    + `&port=${encodeURIComponent(document.getElementById('port').value)}`
+    + `&user=${encodeURIComponent(document.getElementById('user').value.trim())}`
+    + `&pass=${encodeURIComponent(document.getElementById('pass').value)}`;
+  fetch('/mqtt',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body})
+    .then(r=>r.json()).then(d=>{ showMsg(d.msg); setTimeout(loadMqtt, 1500); });
+}
+function clearMqtt(){
+  fetch('/mqtt?reset=1',{method:'POST'}).then(r=>r.json()).then(d=>{ showMsg(d.msg); loadMqtt(); });
+}
+loadMqtt();
+</script></body></html>)HTML";
+
 static void handle_root() {
   s_server.send_P(200, "text/html", INDEX_HTML);
 }
@@ -242,11 +322,16 @@ static void handle_status() {
 
   FsmSnapshot fsm = bay_fsm_get_snapshot();
 
+  MqttConfig mcfg;
+  mqtt_load_config(mcfg);
+
   JsonDocument doc;
   doc["cam_ready"] = camera_is_ready();
   doc["ip"] = ip;
   doc["wifi_mode"] = sta_ok ? "STA" : "AP";
   doc["saved_ssid"] = saved_ssid;
+  doc["mqtt_connected"] = mqtt_link_connected();
+  doc["mqtt_host"] = mcfg.host;
   doc["fsm_state"] = bay_fsm_state_name(fsm.state);
   doc["fragile"] = fsm.fragile;
   doc["damaged_warning"] = fsm.damaged_warning;
@@ -362,6 +447,122 @@ static void handle_wifi_post() {
   s_restart_at_ms = millis() + 800;
 }
 
+// --- Kiểm tra liên kết ESP-NOW (GET /espnow, POST /espnow/latch?open=0|1) ---
+static void handle_espnow_get() {
+  node_pkt_t st = {};
+  const bool has = espnow_link_get_last_status(&st);
+  const EspNowStats ss = espnow_link_get_stats();
+
+  JsonDocument doc;
+  doc["ready"] = espnow_link_ready();
+  doc["channel"] = WiFi.channel();
+  doc["node_alive"] = espnow_link_node_alive();
+  doc["node_age_ms"] = espnow_link_node_age_ms();
+  if (has) {
+    JsonObject n = doc["node"].to<JsonObject>();
+    n["present"] = st.present;
+    n["ir"] = st.ir_state;
+    n["height_mm"] = st.height_mm;
+    n["latch_pos"] = st.latch_pos;
+  }
+  JsonObject s = doc["stats"].to<JsonObject>();
+  s["rx_ok"] = ss.rx_ok;
+  s["rx_bad"] = ss.rx_bad;
+  s["tx_ok"] = ss.tx_ok;
+  s["tx_fail"] = ss.tx_fail;
+  s["retries"] = ss.retries;
+
+  String out;
+  serializeJson(doc, out);
+  s_server.send(200, "application/json", out);
+}
+
+static void handle_espnow_latch() {
+  const bool open = s_server.hasArg("open") && s_server.arg("open") == "1";
+  const bool queued = espnow_link_latch(open);
+  s_server.send(queued ? 200 : 503, "application/json",
+                queued ? "{\"ok\":true,\"msg\":\"Da dua lenh vao hang doi ESP-NOW\"}"
+                       : "{\"ok\":false,\"msg\":\"ESP-NOW chua san sang\"}");
+}
+
+static void handle_fsm_post() {
+  String act = s_server.hasArg("action") ? s_server.arg("action") : "";
+  bool fragile = s_server.hasArg("fragile") && s_server.arg("fragile") == "1";
+  bool ok = true;
+
+  if (act == "reserve") {
+    ok = bay_fsm_on_reserve(fragile);
+  } else if (act == "unlock") {
+    ok = bay_fsm_on_unlock();
+  } else if (act == "reset") {
+    bay_fsm_on_reset();
+  } else if (act == "ai_ok") {
+    bay_fsm_on_ai_result(BoxClass::BOX_OK, 0.95f);
+  } else if (act == "ai_dmg") {
+    bay_fsm_on_ai_result(BoxClass::BOX_DAMAGED, 0.92f);
+  } else {
+    ok = false;
+  }
+
+  FsmSnapshot snap = bay_fsm_get_snapshot();
+  JsonDocument doc;
+  doc["ok"] = ok;
+  doc["fsm_state"] = bay_fsm_state_name(snap.state);
+  doc["fragile"] = snap.fragile;
+  doc["damaged_warning"] = snap.damaged_warning;
+  String out;
+  serializeJson(doc, out);
+  s_server.send(200, "application/json", out);
+}
+
+static void handle_mqtt_get() {
+  s_server.send_P(200, "text/html", MQTT_HTML);
+}
+
+static void handle_mqtt_info() {
+  MqttConfig cfg;
+  mqtt_load_config(cfg);
+  JsonDocument doc;
+  doc["host"]      = cfg.host;
+  doc["port"]      = cfg.port;
+  doc["user"]      = cfg.user;
+  doc["connected"] = mqtt_link_connected();
+  String out;
+  serializeJson(doc, out);
+  s_server.send(200, "application/json", out);
+}
+
+static void handle_mqtt_post() {
+  if (s_server.hasArg("reset") && s_server.arg("reset") == "1") {
+    mqtt_clear_config();
+    s_server.send(200, "application/json", "{\"ok\":true,\"msg\":\"Đã xóa cấu hình MQTT.\"}");
+    return;
+  }
+
+  MqttConfig cur;
+  mqtt_load_config(cur);
+
+  MqttConfig next;
+  next.host = s_server.hasArg("host") ? s_server.arg("host") : "";
+  next.host.trim();
+  int p = s_server.hasArg("port") ? s_server.arg("port").toInt() : 1883;
+  next.port = (p > 0 && p <= 65535) ? static_cast<uint16_t>(p) : 1883;
+  next.user = s_server.hasArg("user") ? s_server.arg("user") : "";
+  next.user.trim();
+  next.pass = s_server.hasArg("pass") ? s_server.arg("pass") : "";
+  if (next.pass.length() == 0 && next.user.length() > 0 && next.user == cur.user) {
+    next.pass = cur.pass;  // Giữ mật khẩu cũ nếu người dùng để trống khi cập nhật host/port
+  }
+
+  if (next.host.length() == 0) {
+    s_server.send(400, "application/json", "{\"ok\":false,\"msg\":\"Thiếu địa chỉ IP/Host của Mosquitto!\"}");
+    return;
+  }
+
+  mqtt_save_config(next);
+  s_server.send(200, "application/json", "{\"ok\":true,\"msg\":\"Đã lưu MQTT! CAM đang kết nối tới broker...\"}");
+}
+
 void web_server_init() {
   s_server.on("/", HTTP_GET, handle_root);
   s_server.on("/status", HTTP_GET, handle_status);
@@ -369,9 +570,15 @@ void web_server_init() {
   s_server.on("/roi", HTTP_GET, handle_roi_get);
   s_server.on("/roi", HTTP_POST, handle_roi_post);
   s_server.on("/dataset", HTTP_GET, handle_dataset);
+  s_server.on("/espnow", HTTP_GET, handle_espnow_get);
+  s_server.on("/espnow/latch", HTTP_POST, handle_espnow_latch);
+  s_server.on("/fsm", HTTP_POST, handle_fsm_post);
   s_server.on("/wifi", HTTP_GET, handle_wifi_get);
   s_server.on("/wifi/scan", HTTP_GET, handle_wifi_scan);
   s_server.on("/wifi", HTTP_POST, handle_wifi_post);
+  s_server.on("/mqtt", HTTP_GET, handle_mqtt_get);
+  s_server.on("/mqtt/config", HTTP_GET, handle_mqtt_info);
+  s_server.on("/mqtt", HTTP_POST, handle_mqtt_post);
   s_server.begin();
   Serial.println("[HTTP] Webserver started on port 80");
 }

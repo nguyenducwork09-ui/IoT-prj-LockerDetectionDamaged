@@ -40,7 +40,7 @@
 
 // --- Ánh xạ chân OhStem Yolo UNO (variants/yolo_uno/pins_arduino.h) ---
 // Tránh toàn bộ strapping pin (GPIO 0, 3, 45, 46), USB (GPIO 19, 20), Flash/PSRAM (GPIO 26-37).
-// D2  = GPIO 5  -> IR LM393 (cấu hình Switch1 trong Tasmota)
+// D2  = GPIO 5  -> IR LM393 (đọc trực tiếp trong xdrv_120_locker.ino, để None trong template Tasmota)
 // D4  = GPIO 7  -> HC-SR04 TRIG
 // D5  = GPIO 8  -> HC-SR04 ECHO (qua mạch phân áp 1kOhm / 2kOhm -> ~3.3V)
 // D8  = GPIO 17 -> WS2812B (8 LED, Dimmer <= 30%)

@@ -9,7 +9,9 @@
 #include <string.h>
 
 #include "bay_fsm.h"
+#include "espnow_link.h"
 #include "camera.h"
+#include "mqtt_link.h"
 #include "web_server.h"
 
 #if __has_include("wifi_secrets.h")
@@ -40,8 +42,13 @@ static void set_rgb(uint8_t r, uint8_t g, uint8_t b) {
 
 static void start_ap_setup() {
   // Dùng WIFI_AP_STA để vừa phát AP LOCKER_CAM_SETUP vừa quét được mạng xung quanh ở /wifi
+  // Ngừng STA tự dò kênh (scan nhảy kênh làm đứt ESP-NOW) rồi phát AP ở kênh cố định
+  if (WiFi.getMode() == WIFI_STA) {
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false);
+  }
   WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP("LOCKER_CAM_SETUP");
+  WiFi.softAP("LOCKER_CAM_SETUP", nullptr, ESPNOW_CHANNEL);  // Kênh AP = kênh ESP-NOW khi chưa nối router
   s_sys_mode = SystemMode::AP_SETUP;
   Serial.printf("[WIFI] AP \"LOCKER_CAM_SETUP\" (no password) -> Open http://%s/wifi\n",
                 WiFi.softAPIP().toString().c_str());
@@ -135,19 +142,41 @@ static void task_web(void *arg) {
 
 static void task_net(void *arg) {
   (void)arg;
+  uint32_t ap_retry_ticks = 0;
+  uint32_t last_wifi_ms   = 0;
   for (;;) {
-    // Nếu đang ở chế độ STA (có SSID đã lưu) mà mất Wi-Fi thì tự kết nối lại
-    if (s_sta_configured && WiFi.getMode() == WIFI_STA) {
-      if (WiFi.status() != WL_CONNECTED) {
-        s_sys_mode = SystemMode::WIFI_CONNECTING;
-        Serial.println("[WIFI] Disconnected, reconnecting...");
-        WiFi.reconnect();
-      } else {
-        s_sys_mode = SystemMode::STA_READY;
+    mqtt_link_loop();
+
+    const uint32_t now = millis();
+    if (now - last_wifi_ms >= 5000) {
+      last_wifi_ms = now;
+      if (s_sta_configured) {
+        if (WiFi.status() == WL_CONNECTED) {
+          // Nếu trước đó đang phát AP tạm (do lúc bật nguồn Router chưa lên), tắt AP khi đã vào lại được LAN
+          if (WiFi.getMode() == WIFI_AP_STA) {
+            WiFi.softAPdisconnect(true);
+            WiFi.mode(WIFI_STA);
+            Serial.printf("[WIFI] Router restored! Switched to STA, IP: %s\n",
+                          WiFi.localIP().toString().c_str());
+          }
+          s_sys_mode = SystemMode::STA_READY;
+        } else if (WiFi.getMode() == WIFI_STA) {
+          s_sys_mode = SystemMode::WIFI_CONNECTING;
+          Serial.println("[WIFI] Disconnected, reconnecting...");
+          WiFi.reconnect();
+        } else if (WiFi.getMode() == WIFI_AP_STA && WiFi.softAPgetStationNum() == 0) {
+          // Đang ở AP tạm nhưng đã có lưu Wi-Fi trong NVS (và không có ai đang vào AP cấu hình) -> mỗi 20s thử nối lại Router
+          ap_retry_ticks++;
+          if (ap_retry_ticks >= 4) {
+            ap_retry_ticks = 0;
+            Serial.printf("[WIFI] Retrying saved Wi-Fi \"%s\" while in AP_STA...\n", s_sta_ssid.c_str());
+            WiFi.begin(s_sta_ssid.c_str(), s_sta_pass.c_str());
+          }
+        }
       }
     }
-    // TODO: mqtt_link_loop(), ota_loop()
-    vTaskDelay(pdMS_TO_TICKS(5000));
+    // TODO: ota_loop()
+    vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
 
@@ -155,7 +184,17 @@ static void task_fsm_ai(void *arg) {
   (void)arg;
   for (;;) {
     bay_fsm_tick(millis());
-    // TODO: Nhận gói ESP-NOW từ queue -> bay_fsm_on_node_status() -> tinyml_infer() -> bay_fsm_on_ai_result()
+    // Nhận trạng thái từ YoloUNO (ESP-NOW) -> FSM
+    QueueHandle_t rxq = espnow_link_rx_queue();
+    node_pkt_t pkt;
+    while (rxq && xQueueReceive(rxq, &pkt, 0) == pdTRUE) {
+      if (pkt.changed) {
+        Serial.printf("[NODE] present=%u ir=%u height=%umm latch=%u (changed)\n",
+                      pkt.present, pkt.ir_state, pkt.height_mm, pkt.latch_pos);
+      }
+      bay_fsm_on_node_status(pkt.present, pkt.changed, pkt.height_mm);
+    }
+    // TODO: tinyml_infer() -> bay_fsm_on_ai_result()
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 }
@@ -199,12 +238,14 @@ void setup() {
   xTaskCreatePinnedToCore(task_led, "task_led", 2048, nullptr, 1, nullptr, 0);
 
   connect_wifi_or_ap();
+  espnow_link_init();  // Bật ESP-NOW ngay sau khi Wi-Fi sẵn sàng, không phụ thuộc có nối được router hay không
   camera_init();
   bay_fsm_init();
+  mqtt_link_init();
   web_server_init();
 
   xTaskCreatePinnedToCore(task_web,    "task_web",    8192, nullptr, 2, nullptr, 0);
-  xTaskCreatePinnedToCore(task_net,    "task_net",    4096, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(task_net,    "task_net",    6144, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(task_button, "task_button", 2048, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(task_fsm_ai, "task_fsm_ai", 8192, nullptr, 2, nullptr, 1);
 

@@ -1,1 +1,227 @@
-// MQTT LAN tới Gateway: local/locker_cam/* (TV1)
+// MQTT LAN tới Gateway: local/locker_cam/state, cmd, rpc_resp, lwt (TV1 / TV2)
+#include "mqtt_link.h"
+#include "bay_fsm.h"
+#include "espnow_link.h"
+
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <PubSubClient.h>
+#include <WiFi.h>
+
+static const char *NVS_MQTT_NS    = "locker_mqtt";
+static const char *TOPIC_STATE    = "local/locker_cam/state";
+static const char *TOPIC_CMD      = "local/locker_cam/cmd";
+static const char *TOPIC_RPC_RESP = "local/locker_cam/rpc_resp";
+static const char *TOPIC_LWT      = "local/locker_cam/lwt";
+static const char *FW_VERSION     = "1.0.0";
+
+static WiFiClient   s_wifi_client;
+static PubSubClient s_mqtt(s_wifi_client);
+static MqttConfig   s_cfg;
+
+static volatile bool s_reload_cfg     = false;
+static volatile bool s_force_pub      = false;
+static volatile bool s_pending_reboot = false;
+static uint32_t      s_reboot_at_ms   = 0;
+
+static uint32_t    s_last_conn_try_ms = 0;
+static uint32_t    s_last_pub_ms      = 0;
+static LockerState s_last_state       = LockerState::EMPTY;
+static bool        s_last_warn        = false;
+
+static void publish_state(const FsmSnapshot &snap) {
+  if (!s_mqtt.connected()) return;
+  const EspNowStats ss = espnow_link_get_stats();
+
+  JsonDocument doc;
+  doc["state"]           = bay_fsm_state_name(snap.state);
+  doc["box_class"]       = bay_fsm_box_class_name(snap.last_box_class);
+  doc["box_conf"]        = snap.last_box_conf;
+  doc["fragile"]         = snap.fragile;
+  doc["damaged_warning"] = snap.damaged_warning;
+  doc["height_cm"]       = snap.height_mm / 10.0f;
+  doc["espnow_ok"]       = espnow_link_node_alive();
+  doc["espnow_rx_ok"]    = ss.rx_ok;
+  doc["espnow_tx_ok"]    = ss.tx_ok;
+  doc["espnow_tx_fail"]  = ss.tx_fail;
+  doc["espnow_retries"]  = ss.retries;
+  doc["fw_version"]      = FW_VERSION;
+  doc["ip"]              = WiFi.localIP().toString();
+
+  String payload;
+  serializeJson(doc, payload);
+  s_mqtt.publish(TOPIC_STATE, payload.c_str(), false);
+
+  s_last_state  = snap.state;
+  s_last_warn   = snap.damaged_warning;
+  s_last_pub_ms = millis();
+  s_force_pub   = false;
+}
+
+static void handle_cmd_message(char *topic, uint8_t *payload, unsigned int length) {
+  (void)topic;
+  if (!payload || length == 0) return;
+
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, reinterpret_cast<const char *>(payload), length);
+  if (err) {
+    Serial.printf("[MQTT] JSON parse err: %s\n", err.c_str());
+    return;
+  }
+
+  String method = doc["method"] | "";
+  JsonVariantConst params = doc["params"];
+  int req_id = doc["id"] | 0;
+
+  bool ok = false;
+  String extra_url;
+
+  if (method == "reserveLocker") {
+    bool fragile = params["fragile"] | false;
+    ok = bay_fsm_on_reserve(fragile);
+  } else if (method == "unlockLocker") {
+    ok = bay_fsm_on_unlock();
+  } else if (method == "resetLocker") {
+    bay_fsm_on_reset();
+    ok = true;
+  } else if (method == "aiResult") {
+    String cls_str = params["box_class"] | "";
+    float conf = params["box_conf"] | 0.9f;
+    BoxClass cls = BoxClass::UNKNOWN;
+    if (cls_str == "BOX_OK") cls = BoxClass::BOX_OK;
+    else if (cls_str == "BOX_DAMAGED") cls = BoxClass::BOX_DAMAGED;
+    else if (cls_str == "EMPTY") cls = BoxClass::EMPTY_BOX;
+    if (cls != BoxClass::UNKNOWN) {
+      bay_fsm_on_ai_result(cls, conf);
+      ok = true;
+    }
+  } else if (method == "capture") {
+    extra_url = String("http://") + WiFi.localIP().toString() + "/capture";
+    ok = true;
+  } else if (method == "reboot") {
+    ok = true;
+    s_pending_reboot = true;
+    s_reboot_at_ms   = millis() + 600;
+  }
+
+  FsmSnapshot snap = bay_fsm_get_snapshot();
+  JsonDocument resp;
+  resp["id"]     = req_id;
+  resp["result"] = ok ? "ok" : "error";
+  resp["state"]  = bay_fsm_state_name(snap.state);
+  if (extra_url.length() > 0) {
+    resp["url"] = extra_url;
+  }
+
+  String resp_str;
+  serializeJson(resp, resp_str);
+  s_mqtt.publish(TOPIC_RPC_RESP, resp_str.c_str(), false);
+  s_force_pub = true;
+}
+
+bool mqtt_load_config(MqttConfig &cfg) {
+  Preferences prefs;
+  if (!prefs.begin(NVS_MQTT_NS, true)) {
+    cfg = {"", 1883, "", ""};
+    return false;
+  }
+  cfg.host = prefs.getString("host", "");
+  cfg.port = prefs.getUShort("port", 1883);
+  cfg.user = prefs.getString("user", "");
+  cfg.pass = prefs.getString("pass", "");
+  prefs.end();
+  return cfg.host.length() > 0;
+}
+
+void mqtt_save_config(const MqttConfig &cfg) {
+  Preferences prefs;
+  if (!prefs.begin(NVS_MQTT_NS, false)) return;
+  prefs.putString("host", cfg.host);
+  prefs.putUShort("port", cfg.port ? cfg.port : 1883);
+  prefs.putString("user", cfg.user);
+  prefs.putString("pass", cfg.pass);
+  prefs.end();
+  s_reload_cfg = true;
+}
+
+void mqtt_clear_config() {
+  Preferences prefs;
+  if (!prefs.begin(NVS_MQTT_NS, false)) return;
+  prefs.clear();
+  prefs.end();
+  s_reload_cfg = true;
+}
+
+void mqtt_link_request_publish_state() {
+  s_force_pub = true;
+}
+
+bool mqtt_link_connected() {
+  return s_mqtt.connected();
+}
+
+void mqtt_link_init() {
+  mqtt_load_config(s_cfg);
+  s_mqtt.setBufferSize(1024);
+  s_mqtt.setCallback(handle_cmd_message);
+  if (s_cfg.host.length() > 0) {
+    Serial.printf("[MQTT] Config loaded: %s:%u (user=%s)\n",
+                  s_cfg.host.c_str(), s_cfg.port,
+                  s_cfg.user.length() ? s_cfg.user.c_str() : "<none>");
+  } else {
+    Serial.println("[MQTT] No broker host configured yet (/mqtt)");
+  }
+}
+
+void mqtt_link_loop() {
+  if (s_pending_reboot && static_cast<int32_t>(millis() - s_reboot_at_ms) >= 0) {
+    s_pending_reboot = false;
+    ESP.restart();
+  }
+
+  if (s_reload_cfg) {
+    if (s_mqtt.connected()) {
+      s_mqtt.publish(TOPIC_LWT, "offline", true);
+      s_mqtt.disconnect();
+    }
+    mqtt_load_config(s_cfg);
+    s_last_conn_try_ms = 0;
+    s_reload_cfg = false;
+  }
+
+  if (WiFi.status() != WL_CONNECTED || s_cfg.host.length() == 0) {
+    return;
+  }
+
+  const uint32_t now = millis();
+  if (!s_mqtt.connected()) {
+    if (s_last_conn_try_ms != 0 && (now - s_last_conn_try_ms < 5000)) {
+      return;
+    }
+    s_last_conn_try_ms = now;
+    s_mqtt.setServer(s_cfg.host.c_str(), s_cfg.port);
+    const char *u = s_cfg.user.length() ? s_cfg.user.c_str() : nullptr;
+    const char *p = s_cfg.pass.length() ? s_cfg.pass.c_str() : nullptr;
+
+    if (s_mqtt.connect("LOCKER_CAM", u, p, TOPIC_LWT, 0, true, "offline")) {
+      Serial.printf("[MQTT] Connected to %s:%u\n", s_cfg.host.c_str(), s_cfg.port);
+      s_mqtt.publish(TOPIC_LWT, "online", true);
+      s_mqtt.subscribe(TOPIC_CMD);
+      publish_state(bay_fsm_get_snapshot());
+    } else {
+      Serial.printf("[MQTT] Connect %s:%u failed rc=%d\n",
+                    s_cfg.host.c_str(), s_cfg.port, s_mqtt.state());
+    }
+    return;
+  }
+
+  s_mqtt.loop();
+
+  FsmSnapshot snap = bay_fsm_get_snapshot();
+  if (snap.state != s_last_state ||
+      snap.damaged_warning != s_last_warn ||
+      s_force_pub ||
+      (now - s_last_pub_ms >= 15000)) {
+    publish_state(snap);
+  }
+}
