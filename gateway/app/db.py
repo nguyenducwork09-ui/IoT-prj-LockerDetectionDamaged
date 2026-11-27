@@ -194,6 +194,33 @@ def add_order(tracking_code, recipient_name, recipient_phone="0900000000", db_pa
     conn.close()
 
 
+def get_all_orders(status_filter=None, db_path=None):
+    """Lấy danh sách đơn hàng phục vụ trang Quản trị Admin."""
+    conn = get_connection(db_path)
+    if status_filter and status_filter != "ALL":
+        rows = conn.execute(
+            "SELECT tracking_code, recipient_name, recipient_phone, status, created_at FROM orders WHERE status = ? ORDER BY created_at DESC",
+            (status_filter,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT tracking_code, recipient_name, recipient_phone, status, created_at FROM orders ORDER BY created_at DESC"
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def update_order_status(tracking_code, status, db_path=None):
+    """Cập nhật trạng thái đơn hàng (PENDING / DELIVERED / CANCELLED)."""
+    conn = get_connection(db_path)
+    conn.execute(
+        "UPDATE orders SET status = ? WHERE tracking_code = ?",
+        (status.strip().upper(), tracking_code.strip().upper()),
+    )
+    conn.commit()
+    conn.close()
+
+
 def log_event_db(event_type, bay_id=1, image_path="", meta=None, db_path=None):
     """Ghi nhận sự kiện vào CSDL SQLite."""
     conn = get_connection(db_path)

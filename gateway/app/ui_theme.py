@@ -1,5 +1,6 @@
 """Hệ thống giao diện Dark Minimalist dùng chung cho Smart Locker Gateway."""
 
+import html
 import json
 import os
 import urllib.request
@@ -27,7 +28,7 @@ BASE_CSS = """
         padding-bottom: 2rem !important;
         padding-left: 2rem !important;
         padding-right: 2rem !important;
-        max-width: 1180px !important;
+        max-width: 1320px !important;
     }
 
     /* Khung card container tối giản */
@@ -35,20 +36,21 @@ BASE_CSS = """
     div[data-testid="stLayoutWrapper"] > div[data-testid="stVerticalBlockBorderWrapper"] {
         background-color: #0f172a !important;
         border: 1px solid #1e293b !important;
-        border-radius: 16px !important;
+        border-radius: 14px !important;
     }
 
-    /* Thanh Top Header Kiosk */
+    /* Thanh Top Header */
     .kiosk-topbar {
         background: #0f172a;
         border: 1px solid #1e293b;
-        border-radius: 16px;
-        padding: 14px 22px;
-        margin-bottom: 18px;
+        border-radius: 14px;
+        padding: 14px 20px;
+        margin-bottom: 16px;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 16px;
+        flex-wrap: wrap;
     }
     .kiosk-brand {
         display: flex;
@@ -56,14 +58,14 @@ BASE_CSS = """
         gap: 14px;
     }
     .kiosk-logo {
-        width: 42px;
-        height: 42px;
+        width: 40px;
+        height: 40px;
         border-radius: 10px;
         background: #064e3b;
         border: 1.5px solid #10b981;
         color: #6ee7b7;
         font-weight: 800;
-        font-size: 16px;
+        font-size: 15px;
         letter-spacing: 0.05em;
         display: flex;
         align-items: center;
@@ -71,15 +73,19 @@ BASE_CSS = """
         flex-shrink: 0;
     }
     .kiosk-title {
-        font-size: 17px;
+        font-size: 16px;
         font-weight: 800;
         color: #f8fafc;
-        line-height: 1.2;
+        line-height: 1.25;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
     }
     .kiosk-sub {
         font-size: 12.5px;
         color: #94a3b8;
-        margin-top: 3px;
+        margin-top: 2px;
     }
 
     /* Pill trạng thái */
@@ -87,17 +93,61 @@ BASE_CSS = """
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 14px;
+        padding: 4px 11px;
         border-radius: 999px;
-        font-size: 13px;
+        font-size: 12px;
         font-weight: 700;
-        letter-spacing: 0.03em;
+        letter-spacing: 0.02em;
+        line-height: 1.3;
     }
     .pill-ok { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
     .pill-info { background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.35); }
     .pill-warn { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }
     .pill-danger { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); }
     .pill-neutral { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3); }
+
+    /* Hộp mã vận đơn */
+    .code-plate-sm {
+        display: inline-block;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12.5px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: #e2e8f0;
+        background: #080d1a;
+        border: 1px solid #334155;
+        border-radius: 6px;
+        padding: 2px 8px;
+    }
+
+    /* Thẻ ngăn tủ & Header panel */
+    .panel-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+    }
+    .panel-title {
+        font-size: 14px;
+        font-weight: 700;
+        color: #f1f5f9;
+    }
+    .panel-meta {
+        font-size: 12px;
+        color: #94a3b8;
+    }
+    .bay-card {
+        background: #0b1222;
+        border: 1px solid #1e293b;
+        border-left: 4px solid #10b981;
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 10px;
+    }
+    .bay-card.bay-occupied { border-left-color: #3b82f6; }
+    .bay-card.bay-warn { border-left-color: #f59e0b; }
+    .bay-card.bay-danger { border-left-color: #ef4444; }
 
     /* Ô hiển thị mã OTP 6 số to rõ ràng chuẩn Kiosk */
     .otp-display-box {
@@ -158,58 +208,54 @@ BASE_CSS = """
         color: #bfdbfe;
     }
 
-    /* Nút bấm cảm ứng Touch-friendly */
-    div.stButton > button {
-        border-radius: 12px !important;
-        font-weight: 700 !important;
-        font-size: 15px !important;
-        min-height: 52px !important;
+    /* Nút bấm Dark Minimalist */
+    div.stButton > button, div.stDownloadButton > button {
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+        font-size: 14px !important;
+        min-height: 44px !important;
         border: 1px solid #2d3d57 !important;
         background-color: #162238 !important;
         color: #f1f5f9 !important;
-        box-shadow: 0 2px 4px rgba(0,0,0,0.2) !important;
+        box-shadow: none !important;
         transition: all 0.15s ease !important;
     }
-    div.stButton > button:hover {
+    div.stButton > button:hover, div.stDownloadButton > button:hover {
         border-color: #10b981 !important;
         background-color: #1e2f4d !important;
         color: #ffffff !important;
-        transform: translateY(-1px);
     }
     div.stButton > button[kind="primary"] {
         background-color: #059669 !important;
         border-color: #10b981 !important;
         color: #ffffff !important;
-        font-size: 16px !important;
-        font-weight: 800 !important;
-        box-shadow: 0 4px 12px rgba(5, 150, 105, 0.3) !important;
+        font-weight: 700 !important;
     }
     div.stButton > button[kind="primary"]:hover {
         background-color: #047857 !important;
         border-color: #34d399 !important;
-        transform: translateY(-1px);
     }
 
-    /* Thanh điều hướng 2 chế độ to rõ */
+    /* Thanh tab gọn gàng */
     .stTabs [data-baseweb="tab-list"] {
-        gap: 12px;
+        gap: 8px;
         background: #0f172a;
-        padding: 8px 10px;
-        border-radius: 14px;
+        padding: 6px 8px;
+        border-radius: 12px;
         border: 1px solid #1e293b;
-        margin-bottom: 22px;
+        margin-bottom: 16px;
         display: flex;
     }
     .stTabs [data-baseweb="tab"] {
         flex: 1;
         justify-content: center;
-        border-radius: 10px;
-        padding: 12px 20px;
+        border-radius: 8px;
+        padding: 10px 16px;
         font-weight: 700;
-        font-size: 15px;
+        font-size: 14px;
         color: #94a3b8;
         background: transparent;
-        transition: all 0.2s ease;
+        transition: all 0.15s ease;
     }
     .stTabs [data-baseweb="tab"]:hover {
         color: #f1f5f9;
@@ -227,24 +273,19 @@ BASE_CSS = """
     /* Input & Select */
     [data-testid="stTextInput"] input {
         background-color: #0b1329 !important;
-        border: 1.5px solid #2d3d57 !important;
+        border: 1px solid #2d3d57 !important;
         border-radius: 10px !important;
         color: #f1f5f9 !important;
-        font-size: 16px !important;
-        padding: 10px 14px !important;
     }
     [data-testid="stTextInput"] input:focus {
         border-color: #10b981 !important;
-        box-shadow: 0 0 8px rgba(16, 185, 129, 0.25) !important;
     }
     [data-testid="stSelectbox"] > div > div {
         background-color: #0b1329 !important;
-        border: 1.5px solid #2d3d57 !important;
+        border: 1px solid #2d3d57 !important;
         border-radius: 10px !important;
         color: #f1f5f9 !important;
     }
-
-    /* Expander cho phần Admin/Cài đặt kỹ thuật */
     [data-testid="stExpander"] {
         background-color: #0b1329 !important;
         border: 1px solid #1e293b !important;
@@ -266,7 +307,7 @@ STATE_DISPLAY = {
 
 
 def inject_base_css(st_module) -> None:
-    """Áp dụng bộ CSS Dark Minimalist chuẩn Kiosk."""
+    """Áp dụng bộ CSS Dark Minimalist thống nhất."""
     st_module.markdown(BASE_CSS, unsafe_allow_html=True)
 
 
@@ -275,52 +316,46 @@ def render_kiosk_header(st_module, fsm_state: str, locker_no: str = "L1") -> Non
     state_label, pill_cls, state_desc = STATE_DISPLAY.get(
         fsm_state, (fsm_state, "pill-neutral", "")
     )
-    st_module.markdown(
-        f"""
-        <div class="kiosk-topbar">
-            <div class="kiosk-brand">
-                <div class="kiosk-logo">SL</div>
-                <div>
-                    <div class="kiosk-title">TỦ GIAO NHẬN HÀNG THÔNG MINH</div>
-                    <div class="kiosk-sub">Ngăn {locker_no} · {state_desc}</div>
-                </div>
-            </div>
-            <div>
-                <span class="gw-status-pill {pill_cls}">● {state_label}</span>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    html_str = (
+        '<div class="kiosk-topbar">'
+        '<div class="kiosk-brand">'
+        '<div class="kiosk-logo">SL</div>'
+        '<div>'
+        '<div class="kiosk-title">TỦ GIAO NHẬN HÀNG THÔNG MINH</div>'
+        f'<div class="kiosk-sub">Ngăn {html.escape(locker_no)} · {html.escape(state_desc)}</div>'
+        '</div></div>'
+        f'<div><span class="gw-status-pill {pill_cls}">● {html.escape(state_label)}</span></div>'
+        '</div>'
     )
+    st_module.markdown(html_str, unsafe_allow_html=True)
 
 
 def render_topbar(st_module, fsm_state: str, subtitle: str, updated_label: str = "Trực tuyến") -> None:
-    """Vẽ thanh header trên cùng cho trang Quản trị Nhật ký sự kiện."""
+    """Vẽ thanh header trên cùng cho trang Quản trị & Nhật ký sự kiện."""
     if fsm_state == "TAMPER":
-        pill_cls, pill_txt = "pill-danger", "Báo động"
+        pill_cls, pill_txt = "pill-danger", "Báo động phá tủ"
     elif fsm_state == "REJECTED":
         pill_cls, pill_txt = "pill-warn", "Cần xử lý"
+    elif fsm_state == "OCCUPIED":
+        pill_cls, pill_txt = "pill-info", "Đang lưu hàng"
     else:
         pill_cls, pill_txt = "pill-ok", "Hoạt động bình thường"
 
-    st_module.markdown(
-        f"""
-        <div class="kiosk-topbar">
-            <div class="kiosk-brand">
-                <div class="kiosk-logo">SL</div>
-                <div>
-                    <div class="kiosk-title">
-                        <span>Smart Locker · Nhật Ký Kiểm Toán</span>
-                        <span class="gw-status-pill {pill_cls}" style="margin-left:8px; font-size:11.5px; padding:3px 10px;">● {pill_txt}</span>
-                    </div>
-                    <div class="kiosk-sub">{subtitle}</div>
-                </div>
-            </div>
-            <div style="font-size:12px; color:#94a3b8;">{updated_label}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    html_str = (
+        '<div class="kiosk-topbar">'
+        '<div class="kiosk-brand">'
+        '<div class="kiosk-logo">SL</div>'
+        '<div>'
+        '<div class="kiosk-title">'
+        '<span>Smart Locker · Quản Trị & Nhật Ký</span>'
+        f'<span class="gw-status-pill {pill_cls}">● {pill_txt}</span>'
+        '</div>'
+        f'<div class="kiosk-sub">{html.escape(subtitle)}</div>'
+        '</div></div>'
+        f'<div class="panel-meta">{html.escape(updated_label)}</div>'
+        '</div>'
     )
+    st_module.markdown(html_str, unsafe_allow_html=True)
 
 
 def render_kpi_card(
@@ -329,36 +364,102 @@ def render_kpi_card(
     subtext: str = "",
     progress_pct: Optional[float] = None,
 ) -> str:
-    """Tạo HTML cho một thẻ KPI quản trị (dành cho events.py)."""
+    """Tạo HTML một dòng (không thụt lề) cho thẻ KPI để tránh lỗi CommonMark code block."""
     bar_html = ""
     if progress_pct is not None:
         clamped = max(0.0, min(100.0, float(progress_pct)))
-        bar_html = f'<div style="width:100%; height:5px; background:#1e293b; border-radius:99px; margin-top:8px; overflow:hidden;"><div style="height:100%; background:#10b981; border-radius:99px; width:{clamped:.0f}%"></div></div>'
-    return f"""
-    <div style="background:#0f172a; border:1px solid #1e293b; border-radius:12px; padding:14px 16px; min-height:104px; display:flex; flex-direction:column; justify-content:space-between;">
-        <div>
-            <div style="font-size:11px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:#64748b; margin-bottom:6px;">{label}</div>
-            <div style="font-size:22px; font-weight:700; color:#f8fafc; line-height:1.2;">{value_html}</div>
-        </div>
-        <div>
-            {bar_html}
-            <div style="font-size:12px; color:#94a3b8; margin-top:6px;">{subtext}</div>
-        </div>
-    </div>
-    """
+        bar_html = (
+            '<div style="width:100%; height:5px; background:#1e293b; border-radius:99px; '
+            'margin-top:8px; overflow:hidden;">'
+            f'<div style="height:100%; background:#10b981; border-radius:99px; width:{clamped:.0f}%;"></div>'
+            '</div>'
+        )
+    return (
+        '<div style="background:#0f172a; border:1px solid #1e293b; border-radius:12px; '
+        'padding:14px 16px; min-height:104px; display:flex; flex-direction:column; justify-content:space-between;">'
+        '<div>'
+        f'<div style="font-size:11px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:#64748b; margin-bottom:6px;">{html.escape(label)}</div>'
+        f'<div style="font-size:21px; font-weight:700; color:#f8fafc; line-height:1.2;">{value_html}</div>'
+        '</div>'
+        f'<div>{bar_html}<div style="font-size:12px; color:#94a3b8; margin-top:6px;">{html.escape(subtext)}</div></div>'
+        '</div>'
+    )
 
 
 def render_otp_display(otp_code: str) -> str:
     """Vẽ 6 ô hiển thị OTP kích thước to cho màn hình cảm ứng."""
     clean_code = str(otp_code or "")
-    html = '<div class="otp-display-box">'
+    parts = ['<div class="otp-display-box">']
     for i in range(6):
         if i < len(clean_code):
-            html += f'<div class="otp-cell active">{clean_code[i]}</div>'
+            parts.append(f'<div class="otp-cell active">{html.escape(clean_code[i])}</div>')
         else:
-            html += '<div class="otp-cell">•</div>'
-    html += '</div>'
-    return html
+            parts.append('<div class="otp-cell">•</div>')
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def render_camera_svg(state: dict[str, Any], show_roi: bool = True) -> str:
+    """Vẽ khung mô phỏng góc nhìn camera từ trên xuống (Dark theme) khi chưa nối ESP32-CAM."""
+    fsm = state.get("state", "EMPTY")
+    tracking = html.escape(str(state.get("current_tracking") or ""))
+    box_cls = state.get("box_class", "EMPTY")
+    occupied = fsm in ("OCCUPIED", "VERIFYING", "OPEN_PICKUP", "REJECTED")
+
+    if fsm in ("REJECTED", "TAMPER") or box_cls == "BOX_DAMAGED":
+        roi_color = "#ef4444"
+        tag_text = f"L1 · {'Hộp móp' if box_cls == 'BOX_DAMAGED' else fsm}"
+    elif occupied:
+        roi_color = "#3b82f6"
+        tag_text = "L1 · Có hàng"
+    else:
+        roi_color = "#10b981"
+        tag_text = "L1 · Trống"
+
+    roi_overlay = ""
+    if show_roi:
+        if occupied or box_cls in ("BOX_OK", "BOX_DAMAGED"):
+            plate = (
+                f'<rect x="200" y="252" width="160" height="26" rx="4" fill="#0b1220" stroke="#475569" stroke-width="1.2"/>'
+                f'<text x="280" y="269" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="bold" text-anchor="middle">{tracking or "NO_CODE"}</text>'
+                if tracking
+                else ""
+            )
+            box_stroke = "#ef4444" if box_cls == "BOX_DAMAGED" else "#d97706"
+            box_svg = (
+                f'<rect x="175" y="95" width="210" height="145" rx="6" fill="#785a3c" stroke="{box_stroke}" stroke-width="2"/>'
+                '<line x1="175" y1="165" x2="385" y2="165" stroke="#92704d" stroke-width="1.5" stroke-dasharray="6 4"/>'
+                '<rect x="235" y="112" width="90" height="36" rx="3" fill="#f8fafc" stroke="#cbd5e1"/>'
+                '<rect x="242" y="119" width="22" height="22" fill="#0f172a"/>'
+                '<rect x="246" y="123" width="14" height="14" fill="#f8fafc"/>'
+                '<rect x="249" y="126" width="8" height="8" fill="#0f172a"/>'
+                f'<text x="272" y="134" fill="#0f172a" font-family="monospace" font-size="10" font-weight="bold">{(tracking or "QR")[:8]}</text>'
+                f'{plate}'
+            )
+        else:
+            box_svg = (
+                '<circle cx="280" cy="175" r="7" fill="#10b981" opacity="0.9"/>'
+                '<circle cx="280" cy="175" r="18" fill="#10b981" opacity="0.18"/>'
+            )
+
+        roi_overlay = (
+            f'<rect x="120" y="54" width="320" height="236" rx="4" fill="{roi_color}" fill-opacity="0.08" stroke="{roi_color}" stroke-width="1.8"/>'
+            f'<rect x="120" y="34" width="132" height="20" rx="3" fill="{roi_color}"/>'
+            f'<text x="128" y="48" fill="#ffffff" font-family="sans-serif" font-size="10.5" font-weight="700">{html.escape(tag_text)}</text>'
+            f'{box_svg}'
+        )
+
+    return (
+        '<svg viewBox="0 0 560 320" width="100%" xmlns="http://www.w3.org/2000/svg" '
+        'style="background:#090d16; border-radius:8px; border:1px solid #1e293b; display:block;">'
+        '<rect x="65" y="24" width="430" height="278" rx="6" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>'
+        '<rect x="85" y="38" width="390" height="252" rx="4" fill="#131c2e"/>'
+        f'{roi_overlay}'
+        '<rect x="366" y="10" width="182" height="22" rx="4" fill="#0b1220" stroke="#1e293b"/>'
+        '<circle cx="378" cy="21" r="3.5" fill="#10b981"/>'
+        '<text x="388" y="25" fill="#94a3b8" font-family="monospace" font-size="10">preview · chưa nối CAM</text>'
+        '</svg>'
+    )
 
 
 def fetch_cam_snapshot(cam_ip: str, use_roi: bool = True, timeout_s: float = 1.8) -> tuple[Optional[bytes], str]:
