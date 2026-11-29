@@ -40,8 +40,8 @@
         "debugMode": false,
         "configuration": {
           "scriptLang": "TBEL",
-          "jsScript": "return msg.box_class === 'BOX_DAMAGED';",
-          "tbelScript": "return msg.box_class == 'BOX_DAMAGED';"
+          "jsScript": "return msg.box_class === 'BOX_DAMAGED' || msg.damaged_warning === true;",
+          "tbelScript": "return msg.box_class == 'BOX_DAMAGED' || msg.damaged_warning == true;"
         }
       },
       {
@@ -108,8 +108,8 @@
           "severity": "INDETERMINATE",
           "propagate": false,
           "useMessageAlarmData": false,
-          "alarmDetailsBuildJs": "return { message: 'Đơn hàng ' + (msg.current_tracking || '') + ' đã được gửi vào tủ. Kiểm tra mã OTP để nhận hàng.' };",
-          "alarmDetailsBuildTbel": "return { message: 'Đơn hàng ' + (msg.current_tracking || '') + ' đã được gửi vào tủ. Kiểm tra mã OTP để nhận hàng.' };"
+          "alarmDetailsBuildJs": "return { message: 'Đơn hàng ' + (msg.current_tracking || '') + ' đã được gửi vào tủ.' + (msg.otp_code ? ' Mã OTP: ' + msg.otp_code : ' Kiểm tra mã OTP để nhận hàng.') };",
+          "alarmDetailsBuildTbel": "return { message: 'Đơn hàng ' + (msg.current_tracking || '') + ' đã được gửi vào tủ.' + (msg.otp_code != null ? ' Mã OTP: ' + msg.otp_code : ' Kiểm tra mã OTP để nhận hàng.') };"
         }
       },
       {
@@ -123,8 +123,8 @@
         "debugMode": false,
         "configuration": {
           "scriptLang": "TBEL",
-          "jsScript": "return msg.overdue === true;",
-          "tbelScript": "return msg.overdue == true;"
+          "jsScript": "return msg.overdue === true || (msg.occupied === true && msg.occupied_since > 0 && (Date.now() - msg.occupied_since) > 120000);",
+          "tbelScript": "return msg.overdue == true || (msg.occupied == true && msg.occupied_since > 0 && (System.currentTimeMillis() - msg.occupied_since) > 120000);"
         }
       },
       {
@@ -157,8 +157,8 @@
         "debugMode": false,
         "configuration": {
           "scriptLang": "TBEL",
-          "jsScript": "return msg.locked === 1 && msg.occupied === false;",
-          "tbelScript": "return msg.locked == 1 && msg.occupied == false;"
+          "jsScript": "return msg.state === 'TAMPER';",
+          "tbelScript": "return msg.state == 'TAMPER';"
         }
       },
       {
