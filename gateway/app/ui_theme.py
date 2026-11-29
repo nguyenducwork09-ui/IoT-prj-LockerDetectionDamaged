@@ -4,6 +4,7 @@ import html
 import json
 import os
 import urllib.request
+from datetime import datetime
 from typing import Any, Optional
 
 
@@ -166,16 +167,23 @@ BASE_CSS = """
         align-items: center;
         justify-content: center;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-variant-numeric: tabular-nums;
         font-size: 32px;
         font-weight: 800;
-        color: #475569;
+        color: #64748b;
         box-shadow: inset 0 2px 4px rgba(0,0,0,0.3);
+        transition: border-color 0.15s ease, background-color 0.15s ease;
     }
     .otp-cell.active {
         border-color: #10b981;
-        background: rgba(16, 185, 129, 0.12);
+        background: rgba(16, 185, 129, 0.14);
         color: #34d399;
         box-shadow: 0 0 12px rgba(16, 185, 129, 0.25);
+    }
+
+    /* Số liệu không bị giật ngang khi đếm ngược / cập nhật */
+    .tabular-nums {
+        font-variant-numeric: tabular-nums;
     }
 
     /* Khung thông báo Banner nổi bật */
@@ -208,22 +216,30 @@ BASE_CSS = """
         color: #bfdbfe;
     }
 
-    /* Nút bấm Dark Minimalist */
+    /* Nút bấm Dark Minimalist - chuẩn Touch Target Kiosk (>= 48px) */
     div.stButton > button, div.stDownloadButton > button {
         border-radius: 10px !important;
         font-weight: 600 !important;
-        font-size: 14px !important;
-        min-height: 44px !important;
+        font-size: 15px !important;
+        min-height: 48px !important;
+        cursor: pointer !important;
         border: 1px solid #2d3d57 !important;
         background-color: #162238 !important;
         color: #f1f5f9 !important;
         box-shadow: none !important;
-        transition: all 0.15s ease !important;
+        transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.08s ease !important;
     }
     div.stButton > button:hover, div.stDownloadButton > button:hover {
         border-color: #10b981 !important;
         background-color: #1e2f4d !important;
         color: #ffffff !important;
+    }
+    div.stButton > button:active, div.stDownloadButton > button:active {
+        transform: scale(0.985) !important;
+    }
+    div.stButton > button:focus-visible, div.stDownloadButton > button:focus-visible {
+        outline: 2px solid #34d399 !important;
+        outline-offset: 2px !important;
     }
     div.stButton > button[kind="primary"] {
         background-color: #059669 !important;
@@ -234,6 +250,16 @@ BASE_CSS = """
     div.stButton > button[kind="primary"]:hover {
         background-color: #047857 !important;
         border-color: #34d399 !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        div.stButton > button, div.stDownloadButton > button,
+        .otp-cell, .stTabs [data-baseweb="tab"] {
+            transition: none !important;
+        }
+        div.stButton > button:active, div.stDownloadButton > button:active {
+            transform: none !important;
+        }
     }
 
     /* Thanh tab gọn gàng */
@@ -312,10 +338,11 @@ def inject_base_css(st_module) -> None:
 
 
 def render_kiosk_header(st_module, fsm_state: str, locker_no: str = "L1") -> None:
-    """Vẽ thanh header Kiosk tối giản, chỉ hiện logo và trạng thái tủ."""
+    """Vẽ thanh header Kiosk tối giản, hiện logo, trạng thái tủ và giờ đồng bộ."""
     state_label, pill_cls, state_desc = STATE_DISPLAY.get(
         fsm_state, (fsm_state, "pill-neutral", "")
     )
+    now_str = datetime.now().strftime("%H:%M:%S")
     html_str = (
         '<div class="kiosk-topbar">'
         '<div class="kiosk-brand">'
@@ -324,7 +351,10 @@ def render_kiosk_header(st_module, fsm_state: str, locker_no: str = "L1") -> Non
         '<div class="kiosk-title">TỦ GIAO NHẬN HÀNG THÔNG MINH</div>'
         f'<div class="kiosk-sub">Ngăn {html.escape(locker_no)} · {html.escape(state_desc)}</div>'
         '</div></div>'
-        f'<div><span class="gw-status-pill {pill_cls}">● {html.escape(state_label)}</span></div>'
+        '<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">'
+        f'<span class="panel-meta tabular-nums">Cập nhật {now_str}</span>'
+        f'<span class="gw-status-pill {pill_cls}">● {html.escape(state_label)}</span>'
+        '</div>'
         '</div>'
     )
     st_module.markdown(html_str, unsafe_allow_html=True)

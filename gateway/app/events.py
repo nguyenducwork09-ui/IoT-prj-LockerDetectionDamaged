@@ -248,6 +248,37 @@ def render_dashboard(embedded: bool = False):
         st.session_state.admin_cam_img = None
     if "admin_cam_err" not in st.session_state:
         st.session_state.admin_cam_err = ""
+    if "ev_visible_count" not in st.session_state:
+        st.session_state.ev_visible_count = 20
+
+    @st.cache_data(ttl=2)
+    def _cached_locker_state() -> dict:
+        return get_locker_state(1) or {
+            "state": "EMPTY", "locked": 1, "box_class": "EMPTY", "height_mm": 0, "current_tracking": ""
+        }
+
+    @st.cache_data(ttl=2)
+    def _cached_stats() -> dict:
+        return get_event_statistics()
+
+    @st.cache_data(ttl=2)
+    def _cached_orders(status_filter: str = "ALL") -> list:
+        return get_all_orders(status_filter)
+
+    @st.cache_data(ttl=2)
+    def _cached_events(
+        event_types_tuple: Optional[tuple] = None,
+        keyword: str = "",
+        time_range: str = "ALL",
+        limit: int = 200,
+    ) -> list:
+        return get_events(
+            bay_id=None,
+            event_types=list(event_types_tuple) if event_types_tuple else None,
+            keyword=keyword or None,
+            time_range=time_range,
+            limit=limit,
+        )
 
     @st.dialog("Bằng chứng số & Chi tiết sự kiện", width="large")
     def _open_evidence_modal(ev_data: dict):
@@ -269,60 +300,76 @@ def render_dashboard(embedded: bool = False):
         st.markdown("**Dữ liệu chi tiết (JSON):**")
         st.json(ev_data["meta"])
 
-    locker = get_locker_state(1) or {"state": "EMPTY", "locked": 1, "box_class": "EMPTY", "height_mm": 0, "current_tracking": ""}
+    # Thanh điều khiển Live Telemetry (theo chuẩn Real-Time Operations)
+    ctrl_l, ctrl_r = st.columns([5.2, 1.3], gap="small")
+    with ctrl_r:
+        live_telemetry = st.toggle("Live (5s)", value=True, key="ev_live_toggle")
+
+    @st.fragment(run_every=5 if live_telemetry else None)
+    def _render_live_header_and_kpis():
+        lkr = _cached_locker_state()
+        f_state = lkr.get("state", "EMPTY")
+        s_label, _, _ = STATE_DISPLAY.get(f_state, (f_state, "pill-neutral", ""))
+        st_stats = _cached_stats()
+        o_all = _cached_orders("ALL")
+        p_count = sum(1 for o in o_all if o["status"] == "PENDING")
+        now_str = datetime.now().strftime("%H:%M:%S")
+        mode_str = "Live 5s" if live_telemetry else "Tạm dừng"
+
+        render_topbar(
+            st,
+            fsm_state=f_state,
+            subtitle="PC IoT Gateway · Giám sát ngăn tủ, Quản lý đơn hàng & Bằng chứng sự kiện",
+            updated_label=f"{mode_str} · {now_str} · {st_stats['total_events']} sự kiện · {p_count} đơn chờ",
+        )
+
+        if embedded:
+            _, nav_r = st.columns([5.2, 1.1])
+            with nav_r:
+                if st.button("← Quay lại Kiosk", key="btn_back_kiosk", width="stretch"):
+                    st.switch_page("kiosk.py")
+
+        k1, k2, k3, k4 = st.columns(4, gap="small")
+        l_txt = "Đang khóa" if lkr.get("locked", 1) == 1 else "Đang mở"
+        t_txt = lkr.get("current_tracking") or "Không có"
+        with k1:
+            st.markdown(
+                render_kpi_card("TRẠNG THÁI NGĂN L1", s_label, f"{l_txt} · Đơn: {t_txt}"),
+                unsafe_allow_html=True,
+            )
+        with k2:
+            st.markdown(
+                render_kpi_card(
+                    "GIAO NHẬN",
+                    f"{st_stats['deposit_count']} gửi · {st_stats['pickup_count']} nhận",
+                    f"Lưu tủ TB: {st_stats['avg_storage_minutes']} phút",
+                ),
+                unsafe_allow_html=True,
+            )
+        with k3:
+            st.markdown(
+                render_kpi_card(
+                    "TỶ LỆ HÀNG MÓP",
+                    f"{st_stats['damaged_rate']}%",
+                    f"{st_stats['damaged_count']} kiện phát hiện lỗi",
+                    progress_pct=st_stats["damaged_rate"],
+                ),
+                unsafe_allow_html=True,
+            )
+        with k4:
+            sec_sub = "Phá tủ / Dò OTP sai" if st_stats["security_count"] > 0 else "Chưa ghi nhận bất thường"
+            st.markdown(
+                render_kpi_card("CẢNH BÁO AN NINH", str(st_stats["security_count"]), sec_sub),
+                unsafe_allow_html=True,
+            )
+
+    _render_live_header_and_kpis()
+
+    locker = _cached_locker_state()
     fsm_state = locker.get("state", "EMPTY")
     state_label, state_pill, _ = STATE_DISPLAY.get(fsm_state, (fsm_state, "pill-neutral", ""))
-    stats = get_event_statistics()
-    orders_all = get_all_orders()
-    pending_count = sum(1 for o in orders_all if o["status"] == "PENDING")
-
-    render_topbar(
-        st,
-        fsm_state=fsm_state,
-        subtitle="PC IoT Gateway · Giám sát ngăn tủ, Quản lý đơn hàng & Bằng chứng sự kiện",
-        updated_label=f"{stats['total_events']} sự kiện · {pending_count} đơn chờ giao",
-    )
-
-    if embedded:
-        _, nav_r = st.columns([5.2, 1.1])
-        with nav_r:
-            if st.button("← Quay lại Kiosk", key="btn_back_kiosk", width="stretch"):
-                st.switch_page("kiosk.py")
-
-    # 4 thẻ KPI tổng quan (HTML 1 dòng sạch sẽ, không bị code block)
-    k1, k2, k3, k4 = st.columns(4, gap="small")
     lock_txt = "Đang khóa" if locker.get("locked", 1) == 1 else "Đang mở"
     track_txt = locker.get("current_tracking") or "Không có"
-    with k1:
-        st.markdown(
-            render_kpi_card("TRẠNG THÁI NGĂN L1", state_label, f"{lock_txt} · Đơn: {track_txt}"),
-            unsafe_allow_html=True,
-        )
-    with k2:
-        st.markdown(
-            render_kpi_card(
-                "GIAO NHẬN",
-                f"{stats['deposit_count']} gửi · {stats['pickup_count']} nhận",
-                f"Lưu tủ TB: {stats['avg_storage_minutes']} phút",
-            ),
-            unsafe_allow_html=True,
-        )
-    with k3:
-        st.markdown(
-            render_kpi_card(
-                "TỶ LỆ HÀNG MÓP",
-                f"{stats['damaged_rate']}%",
-                f"{stats['damaged_count']} kiện phát hiện lỗi",
-                progress_pct=stats["damaged_rate"],
-            ),
-            unsafe_allow_html=True,
-        )
-    with k4:
-        sec_sub = "Phá tủ / Dò OTP sai" if stats["security_count"] > 0 else "Chưa ghi nhận bất thường"
-        st.markdown(
-            render_kpi_card("CẢNH BÁO AN NINH", str(stats["security_count"]), sec_sub),
-            unsafe_allow_html=True,
-        )
 
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
@@ -366,9 +413,8 @@ def render_dashboard(embedded: bool = False):
                 keyword_filter = st.text_input("Tìm mã đơn / từ khóa", placeholder="VD: SPX123456").strip()
 
         active_types = [type_choice] if type_choice != "ALL" else EVENT_GROUPS[group_key][1]
-        filtered_events = get_events(
-            bay_id=None,
-            event_types=active_types,
+        filtered_events = _cached_events(
+            event_types_tuple=tuple(active_types) if active_types else None,
             keyword=keyword_filter,
             time_range=time_filter,
         )
@@ -400,6 +446,7 @@ def render_dashboard(embedded: bool = False):
         with t3:
             if st.button("Nạp mẫu (8 loại)", key="ev_seed", width="stretch"):
                 seed_sample_events()
+                st.cache_data.clear()
                 st.rerun()
         with t4:
             if st.button("Xóa nhật ký", key="ev_clear", width="stretch"):
@@ -407,12 +454,15 @@ def render_dashboard(embedded: bool = False):
                 conn.execute("DELETE FROM events")
                 conn.commit()
                 conn.close()
+                st.cache_data.clear()
                 st.rerun()
 
         if not filtered_events:
             st.info("Chưa có sự kiện nào khớp bộ lọc. Bạn có thể bấm 'Nạp mẫu (8 loại)' để xem đầy đủ 8 tình huống kiểm toán hoặc thao tác gửi/nhận trên Kiosk.")
         else:
-            for ev in filtered_events:
+            visible_limit = st.session_state.ev_visible_count
+            visible_events = filtered_events[:visible_limit]
+            for ev in visible_events:
                 info = EVENT_TYPES.get(ev["event_type"], {"label": ev["event_type"], "pill": "pill-neutral"})
                 meta = ev["meta"]
                 tracking = meta.get("tracking_code") or meta.get("expected") or ""
@@ -443,6 +493,12 @@ def render_dashboard(embedded: bool = False):
                             st.markdown(generate_svg_preview(ev["event_type"], meta), unsafe_allow_html=True)
                         if st.button("Xem chi tiết", key=f"ev_zoom_{ev['id']}", width="stretch"):
                             _open_evidence_modal(ev)
+
+            if len(filtered_events) > visible_limit:
+                remaining_ev = len(filtered_events) - visible_limit
+                if st.button(f"Xem thêm 20 sự kiện (còn {remaining_ev} bản ghi)", key="ev_load_more", width="stretch"):
+                    st.session_state.ev_visible_count += 20
+                    st.rerun()
 
     # ==========================================================================
     # TAB 2: QUẢN LÝ ĐƠN HÀNG & ĐIỀU KHIỂN NGĂN TỦ (ADMIN OPERATIONS)
@@ -489,15 +545,18 @@ def render_dashboard(embedded: bool = False):
                         ok_m, msg_m = publish_cam_cmd("unlockLocker", {})
                         log_event("PICKUP", bay_id=1, meta={"tracking_code": locker.get("current_tracking") or "ADMIN", "method": "Admin_Remote"})
                         st.toast(msg_m)
+                        st.cache_data.clear()
                         st.rerun()
                 with b2:
                     if st.button("Reset EMPTY", key="adm_reset", width="stretch"):
                         update_locker_state(1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0)
                         _, msg_m = publish_cam_cmd("resetLocker", {})
                         st.toast(msg_m)
+                        st.cache_data.clear()
                         st.rerun()
                 with b3:
                     if st.button("Làm mới", key="adm_refresh", width="stretch"):
+                        st.cache_data.clear()
                         st.rerun()
 
                 st.markdown("---")
@@ -532,6 +591,7 @@ def render_dashboard(embedded: bool = False):
                         if new_code.strip() and new_name.strip():
                             add_order(new_code, new_name, new_phone or "0900000000")
                             st.success(f"Đã thêm đơn {new_code.strip().upper()} vào danh sách chờ giao.")
+                            st.cache_data.clear()
                             st.rerun()
                         else:
                             st.warning("Vui lòng nhập đủ mã vận đơn và tên người nhận.")
@@ -543,7 +603,7 @@ def render_dashboard(embedded: bool = False):
                     options=["ALL", "PENDING", "DELIVERED", "CANCELLED"],
                     format_func=lambda s: {"ALL": "Tất cả đơn", "PENDING": "Chờ giao (PENDING)", "DELIVERED": "Đã giao (DELIVERED)", "CANCELLED": "Đã hủy (CANCELLED)"}.get(s, s),
                 )
-                filtered_orders = get_all_orders(status_filter)
+                filtered_orders = _cached_orders(status_filter)
                 if filtered_orders:
                     st.dataframe(filtered_orders, width="stretch", hide_index=True)
 
@@ -554,23 +614,26 @@ def render_dashboard(embedded: bool = False):
                     with ac2:
                         if st.button("Đặt về PENDING", key="ord_reopen", width="stretch"):
                             update_order_status(target_code, "PENDING")
+                            st.cache_data.clear()
                             st.rerun()
                     with ac3:
                         if st.button("Hủy đơn", key="ord_cancel", width="stretch"):
                             update_order_status(target_code, "CANCELLED")
+                            st.cache_data.clear()
                             st.rerun()
                 else:
                     st.caption("Không có đơn hàng nào thuộc trạng thái này.")
 
                 if st.button("Khôi phục 3 đơn mẫu (SPX123456, GHN888999, VNP555666)", key="adm_reset_samples", width="stretch"):
                     reset_sample_orders()
+                    st.cache_data.clear()
                     st.rerun()
 
     # ==========================================================================
     # TAB 3: THỐNG KÊ & BÁO CÁO ĐỐI SOÁT
     # ==========================================================================
     with tab_analytics:
-        all_raw = get_events(limit=500)
+        all_raw = _cached_events(limit=500)
         if not all_raw:
             st.info("Chưa có dữ liệu sự kiện để thống kê. Hãy nạp dữ liệu mẫu hoặc thực hiện giao nhận tại Kiosk.")
             return

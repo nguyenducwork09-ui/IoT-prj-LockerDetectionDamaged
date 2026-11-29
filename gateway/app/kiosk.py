@@ -1,9 +1,7 @@
 """Giao diện Kiosk cảm ứng tối giản cho Smart Parcel Locker (TV3)."""
 
-import json
 import os
 import sys
-import time
 
 import streamlit as st
 
@@ -31,7 +29,27 @@ from app.ui_theme import (
     render_otp_display,
 )
 
-init_db()
+@st.cache_resource
+def _ensure_db_initialized() -> bool:
+    """Khởi tạo schema SQLite một lần duy nhất cho mỗi tiến trình Kiosk."""
+    init_db()
+    return True
+
+
+@st.cache_data(ttl=2)
+def _get_pending_orders() -> list[tuple[str, str]]:
+    """Lấy danh sách đơn hàng PENDING (cache ngắn 2s để giảm truy vấn SQLite)."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT tracking_code, recipient_name FROM orders WHERE status = 'PENDING'"
+        ).fetchall()
+        return [(r["tracking_code"], r["recipient_name"]) for r in rows]
+    finally:
+        conn.close()
+
+
+_ensure_db_initialized()
 
 st.set_page_config(
     page_title="Smart Locker Kiosk",
@@ -41,6 +59,30 @@ st.set_page_config(
 )
 
 inject_base_css(st)
+
+
+def _set_flash(level: str, message: str) -> None:
+    """Lưu thông báo phản hồi tức thì qua lượt rerun (thay thế time.sleep)."""
+    st.session_state["kiosk_flash"] = (level, message)
+
+
+def _consume_flash() -> None:
+    """Hiển thị thông báo phản hồi ngay lập tức nếu có."""
+    flash = st.session_state.pop("kiosk_flash", None)
+    if not flash:
+        return
+    level, message = flash
+    if level == "success":
+        st.success(message)
+        st.toast(message, icon="✅")
+    elif level == "warning":
+        st.warning(message)
+        st.toast(message, icon="⚠️")
+    elif level == "error":
+        st.error(message)
+        st.toast(message, icon="🚨")
+    else:
+        st.info(message)
 
 
 def _init_session_state() -> None:
@@ -68,6 +110,7 @@ def _reset_bay_to_empty() -> None:
     st.session_state.fragile_flag = False
     st.session_state.damaged_warning = False
     st.session_state.qr_status = "UNVERIFIED"
+    _get_pending_orders.clear()
 
 
 _init_session_state()
@@ -85,6 +128,7 @@ current_tracking = state.get("current_tracking") or ""
 # 1. HEADER CHUẨN KIOSK (CHỈ HIỆN LOGO VÀ TRẠNG THÁI TỦ)
 # ==============================================================================
 render_kiosk_header(st, fsm_state=fsm_state, locker_no="L1")
+_consume_flash()
 
 
 # ==============================================================================
@@ -93,7 +137,7 @@ render_kiosk_header(st, fsm_state=fsm_state, locker_no="L1")
 if fsm_state == "TAMPER":
     st.markdown(
         """
-        <div class="alert-banner alert-banner-danger">
+        <div class="alert-banner alert-banner-danger" role="alert" aria-live="assertive">
             <div>
                 <div style="font-size:17px; font-weight:800;">🚨 CẢNH BÁO AN NINH: PHÁT HIỆN DẤU HIỆU PHÁ TỦ!</div>
                 <div style="font-size:13.5px; margin-top:4px;">Cửa tủ bị mở trái phép khi không có mã OTP hợp lệ. Còi báo động đang kích hoạt.</div>
@@ -174,86 +218,94 @@ with tab_pickup:
             )
 
         else:
-            # Tủ đang OCCUPIED -> Màn hình nhập OTP
-            is_locked, remaining_sec = get_otp_lock_status(1)
+            # Tủ đang OCCUPIED -> Màn hình nhập OTP (cô lập bằng @st.fragment để bấm số 0ms lag)
+            is_locked, _ = get_otp_lock_status(1)
             if is_locked:
-                st.markdown(
-                    f"""
-                    <div class="alert-banner alert-banner-danger">
-                        <div>
-                            <div style="font-size:17px; font-weight:800;">⛔ HỆ THỐNG TẠM KHÓA DO NHẬP SAI QUÁ 3 LẦN!</div>
-                            <div style="font-size:14px; margin-top:4px;">Để đảm bảo an toàn, vui lòng thử lại sau: <b style="font-size:18px; color:#ffffff;">{remaining_sec} giây</b>.</div>
+                @st.fragment(run_every="1s")
+                def _render_otp_lock_countdown() -> None:
+                    still_locked, rem_sec = get_otp_lock_status(1)
+                    if not still_locked:
+                        st.rerun(scope="app")
+                        return
+                    st.markdown(
+                        f"""
+                        <div class="alert-banner alert-banner-danger" role="alert" aria-live="polite">
+                            <div>
+                                <div style="font-size:17px; font-weight:800;">⛔ HỆ THỐNG TẠM KHÓA DO NHẬP SAI QUÁ 3 LẦN!</div>
+                                <div style="font-size:14px; margin-top:4px;">Để đảm bảo an toàn, vui lòng thử lại sau: <b class="tabular-nums" style="font-size:18px; color:#ffffff;">{rem_sec} giây</b>.</div>
+                            </div>
                         </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                time.sleep(1)
-                st.rerun()
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                _render_otp_lock_countdown()
             else:
-                st.markdown(
-                    """
-                    <div style="text-align:center; margin-bottom:14px;">
-                        <div style="font-size:16px; font-weight:700; color:#f8fafc;">Nhập mã OTP 6 chữ số để mở tủ</div>
-                        <div style="font-size:13px; color:#94a3b8; margin-top:2px;">Mã OTP đã được gửi đến số điện thoại của người nhận</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+                @st.fragment
+                def _render_otp_numpad() -> None:
+                    st.markdown(
+                        """
+                        <div style="text-align:center; margin-bottom:14px;">
+                            <div style="font-size:16px; font-weight:700; color:#f8fafc;">Nhập mã OTP 6 chữ số để mở tủ</div>
+                            <div style="font-size:13px; color:#94a3b8; margin-top:2px;">Mã OTP đã được gửi đến số điện thoại của người nhận</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
 
-                # Hiển thị 6 ô số OTP
-                st.markdown(render_otp_display(st.session_state.otp_input), unsafe_allow_html=True)
+                    # Hiển thị 6 ô số OTP
+                    st.markdown(render_otp_display(st.session_state.otp_input), unsafe_allow_html=True)
 
-                # Bàn phím số Numpad 3x4 to rõ
-                c1, c2, c3 = st.columns(3, gap="small")
-                keypad = [
-                    ("1", c1), ("2", c2), ("3", c3),
-                    ("4", c1), ("5", c2), ("6", c3),
-                    ("7", c1), ("8", c2), ("9", c3),
-                ]
-                for digit, col in keypad:
-                    with col:
-                        if st.button(digit, key=f"kiosk_num_{digit}", width="stretch"):
+                    # Bàn phím số Numpad 3x4 to rõ
+                    c1, c2, c3 = st.columns(3, gap="small")
+                    keypad = [
+                        ("1", c1), ("2", c2), ("3", c3),
+                        ("4", c1), ("5", c2), ("6", c3),
+                        ("7", c1), ("8", c2), ("9", c3),
+                    ]
+                    for digit, col in keypad:
+                        with col:
+                            if st.button(digit, key=f"kiosk_num_{digit}", width="stretch"):
+                                if len(st.session_state.otp_input) < 6:
+                                    st.session_state.otp_input += digit
+                                    st.rerun()
+
+                    with c1:
+                        if st.button("XÓA HẾT", key="kiosk_clear", width="stretch"):
+                            st.session_state.otp_input = ""
+                            st.rerun()
+                    with c2:
+                        if st.button("0", key="kiosk_num_0", width="stretch"):
                             if len(st.session_state.otp_input) < 6:
-                                st.session_state.otp_input += digit
+                                st.session_state.otp_input += "0"
+                                st.rerun()
+                    with c3:
+                        if st.button("⌫ XÓA", key="kiosk_back", width="stretch"):
+                            if st.session_state.otp_input:
+                                st.session_state.otp_input = st.session_state.otp_input[:-1]
                                 st.rerun()
 
-                with c1:
-                    if st.button("XÓA HẾT", key="kiosk_clear", width="stretch"):
-                        st.session_state.otp_input = ""
-                        st.rerun()
-                with c2:
-                    if st.button("0", key="kiosk_num_0", width="stretch"):
-                        if len(st.session_state.otp_input) < 6:
-                            st.session_state.otp_input += "0"
-                            st.rerun()
-                with c3:
-                    if st.button("⌫ XÓA", key="kiosk_back", width="stretch"):
-                        if st.session_state.otp_input:
-                            st.session_state.otp_input = st.session_state.otp_input[:-1]
-                            st.rerun()
-
-                st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
-                if st.button("MỞ TỦ NHẬN HÀNG", type="primary", key="btn_submit_otp", width="stretch"):
-                    if len(st.session_state.otp_input) != 6:
-                        st.warning("Vui lòng nhập đủ 6 chữ số mã OTP.")
-                    else:
-                        ok, code, msg, extra = verify_otp(1, st.session_state.otp_input)
-                        st.session_state.otp_input = ""
-                        if ok:
-                            update_locker_state(1, state="OPEN_PICKUP", locked=0)
-                            publish_cam_cmd("unlockLocker", {})
-                            st.success(msg)
-                            time.sleep(0.6)
-                            st.rerun()
-                        elif code == "WRONG":
-                            st.error(f"Mã OTP không chính xác! Bạn còn {extra} lần thử.")
-                        elif code == "BLOCKED":
-                            st.error(f"Đã nhập sai quá 3 lần! Tủ bị tạm khóa trong {extra} giây.")
-                            time.sleep(0.8)
-                            st.rerun()
+                    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+                    if st.button("MỞ TỦ NHẬN HÀNG", type="primary", key="btn_submit_otp", width="stretch"):
+                        if len(st.session_state.otp_input) != 6:
+                            st.warning("Vui lòng nhập đủ 6 chữ số mã OTP.")
                         else:
-                            st.error(msg)
+                            ok, code, msg, extra = verify_otp(1, st.session_state.otp_input)
+                            st.session_state.otp_input = ""
+                            if ok:
+                                update_locker_state(1, state="OPEN_PICKUP", locked=0)
+                                publish_cam_cmd("unlockLocker", {})
+                                _set_flash("success", msg)
+                                st.rerun(scope="app")
+                            elif code == "WRONG":
+                                st.error(f"Mã OTP không chính xác! Bạn còn {extra} lần thử.")
+                            elif code == "BLOCKED":
+                                _set_flash("error", f"Đã nhập sai quá 3 lần! Tủ bị tạm khóa trong {extra} giây.")
+                                st.rerun(scope="app")
+                            else:
+                                st.error(msg)
+
+                _render_otp_numpad()
 
 
 # ==============================================================================
@@ -272,14 +324,10 @@ with tab_deposit:
                 unsafe_allow_html=True,
             )
 
-            conn = get_connection()
-            pending_orders = conn.execute(
-                "SELECT tracking_code, recipient_name FROM orders WHERE status = 'PENDING'"
-            ).fetchall()
-            conn.close()
+            pending_orders = _get_pending_orders()
 
             order_options = ["Nhập mã thủ công..."] + [
-                f"{r['tracking_code']} — {r['recipient_name']}" for r in pending_orders
+                f"{code} — {name}" for code, name in pending_orders
             ]
             selected = st.selectbox("Chọn đơn hàng có sẵn trong hệ thống:", order_options)
             default_code = selected.split(" — ")[0] if selected != "Nhập mã thủ công..." else ""
@@ -313,8 +361,8 @@ with tab_deposit:
                             meta={"tracking_code": tracking_input, "stage": "DOOR_OPENED", "fragile": fragile_chk},
                         )
                         publish_cam_cmd("reserveLocker", {"fragile": fragile_chk})
-                        st.success("Chốt khóa đã mở! Vui lòng đặt bưu kiện vào ngăn tủ.")
-                        time.sleep(0.7)
+                        _get_pending_orders.clear()
+                        _set_flash("success", "Chốt khóa đã mở! Vui lòng đặt bưu kiện vào ngăn tủ.")
                         st.rerun()
 
         elif fsm_state in ("OPEN_DEPOSIT", "VERIFYING"):
@@ -353,8 +401,7 @@ with tab_deposit:
                         bay_id=1,
                         meta={"tracking_code": code_now, "box_class": "BOX_OK", "box_conf": 0.95, "qr_valid": True},
                     )
-                    st.success(f"Gửi hàng thành công! Đã khóa tủ. Mã OTP người nhận: {otp_code}")
-                    time.sleep(1.2)
+                    _set_flash("success", f"Gửi hàng thành công! Đã khóa tủ. Mã OTP người nhận: {otp_code}")
                     st.rerun()
 
                 if st.button("BÁO SAI MÃ QR (QR_MISMATCH)", key="btn_sim_qr_err", width="stretch"):
@@ -365,8 +412,7 @@ with tab_deposit:
                         bay_id=1,
                         meta={"expected": code_now, "detected": "UNKNOWN_QR", "reason": "Mã QR không khớp vận đơn"},
                     )
-                    st.warning("Mã QR không khớp — chuyển trạng thái REJECTED.")
-                    time.sleep(1.0)
+                    _set_flash("warning", "Mã QR không khớp — chuyển trạng thái REJECTED.")
                     st.rerun()
 
             with d2:
@@ -378,7 +424,7 @@ with tab_deposit:
                             bay_id=1,
                             meta={"tracking_code": code_now, "box_class": "BOX_DAMAGED", "box_conf": 0.91, "fragile": True, "alert": "Từ chối hàng dễ vỡ bị móp"},
                         )
-                        st.error("Hàng dễ vỡ bị móp — từ chối nhận hàng (REJECTED)!")
+                        _set_flash("error", "Hàng dễ vỡ bị móp — từ chối nhận hàng (REJECTED)!")
                     else:
                         update_locker_state(1, state="OCCUPIED", current_tracking=code_now, locked=1, box_class="BOX_DAMAGED", height_mm=72)
                         otp_code = generate_otp(1, tracking_code=code_now, validity_seconds=300)
@@ -395,8 +441,7 @@ with tab_deposit:
                             bay_id=1,
                             meta={"tracking_code": code_now, "box_class": "BOX_DAMAGED", "box_conf": 0.89, "damaged_warning": True, "qr_valid": True},
                         )
-                        st.warning(f"Hộp móp (hàng thường): Đã khóa tủ và lưu chứng cứ. Mã OTP: {otp_code}")
-                    time.sleep(1.2)
+                        _set_flash("warning", f"Hộp móp (hàng thường): Đã khóa tủ và lưu chứng cứ. Mã OTP: {otp_code}")
                     st.rerun()
 
                 if st.button("HỦY GỬI & ĐÓNG TỦ", key="btn_cancel_deposit", width="stretch"):
