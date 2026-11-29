@@ -13,10 +13,14 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "locker.db")
 
 
 def get_connection(db_path=None):
-    """Tạo kết nối tới SQLite, bật row_factory để truy xuất dữ liệu theo tên cột."""
+    """Tạo kết nối tới SQLite, bật row_factory và WAL mode cho đa tiến trình."""
     path = db_path or DB_PATH
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
@@ -157,6 +161,64 @@ def get_order(tracking_code, db_path=None):
     row = conn.execute("SELECT * FROM orders WHERE tracking_code = ?", (tracking_code,)).fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def reset_sample_orders(db_path=None):
+    """Khôi phục trạng thái PENDING cho các đơn hàng mẫu phục vụ kiểm thử."""
+    conn = get_connection(db_path)
+    conn.executemany("""
+        INSERT INTO orders (tracking_code, recipient_name, recipient_phone, status)
+        VALUES (?, ?, ?, 'PENDING')
+        ON CONFLICT(tracking_code) DO UPDATE SET status = 'PENDING'
+    """, [
+        ("SPX123456", "Nguyen Van A", "0901234567"),
+        ("GHN888999", "Tran Thi B", "0987654321"),
+        ("VNP555666", "Le Van C", "0912345678")
+    ])
+    conn.commit()
+    conn.close()
+
+
+def add_order(tracking_code, recipient_name, recipient_phone="0900000000", db_path=None):
+    """Thêm đơn hàng mới vào danh sách chờ giao."""
+    conn = get_connection(db_path)
+    conn.execute("""
+        INSERT INTO orders (tracking_code, recipient_name, recipient_phone, status)
+        VALUES (?, ?, ?, 'PENDING')
+        ON CONFLICT(tracking_code) DO UPDATE SET
+            recipient_name = excluded.recipient_name,
+            recipient_phone = excluded.recipient_phone,
+            status = 'PENDING'
+    """, (tracking_code.strip().upper(), recipient_name.strip(), recipient_phone.strip()))
+    conn.commit()
+    conn.close()
+
+
+def get_all_orders(status_filter=None, db_path=None):
+    """Lấy danh sách đơn hàng phục vụ trang Quản trị Admin."""
+    conn = get_connection(db_path)
+    if status_filter and status_filter != "ALL":
+        rows = conn.execute(
+            "SELECT tracking_code, recipient_name, recipient_phone, status, created_at FROM orders WHERE status = ? ORDER BY created_at DESC",
+            (status_filter,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT tracking_code, recipient_name, recipient_phone, status, created_at FROM orders ORDER BY created_at DESC"
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def update_order_status(tracking_code, status, db_path=None):
+    """Cập nhật trạng thái đơn hàng (PENDING / DELIVERED / CANCELLED)."""
+    conn = get_connection(db_path)
+    conn.execute(
+        "UPDATE orders SET status = ? WHERE tracking_code = ?",
+        (status.strip().upper(), tracking_code.strip().upper()),
+    )
+    conn.commit()
+    conn.close()
 
 
 def log_event_db(event_type, bay_id=1, image_path="", meta=None, db_path=None):

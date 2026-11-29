@@ -1,123 +1,93 @@
-"""Event Recorder (N06); API log_event(type, image, meta) (TV3)"""
-"""
-Event Recorder (N06 - Điểm Nâng Cao +1.0) & Audit Dashboard (TV3)
-- Ghi nhận và lưu vết 8 loại sự kiện giao nhận và an ninh theo Mục 7 Đặc tả BTL
-- Cung cấp API log_event(...) chuẩn cho toàn bộ hệ thống (Bridge, AI, Kiosk)
-- Giao diện Dashboard Quản trị & Giám định Bằng chứng số:
-  + Thống kê KPI: Lượt gửi/nhận, Tỷ lệ hàng móp, Thời gian lưu tủ TB, Cảnh báo an ninh
-  + Biểu đồ phân bổ sự kiện & xu hướng theo ngày (Native Streamlit, chạy 100% offline)
-  + Bộ lọc đa năng: Loại sự kiện, Khoảng thời gian, Ngăn tủ, Tìm kiếm mã vận đơn
-  + Dòng thời gian chứng cứ số (Timeline) kèm khung preview ảnh AI TinyML / QR Code
-  + Chế độ xem phóng to chi tiết phục vụ đối soát tranh chấp giữa Shipper & Khách nhận
-  + Xuất báo cáo CSV chuẩn định dạng UTF-8 BOM cho Microsoft Excel
-"""
+"""Trang Quản trị & Nhật ký sự kiện Smart Locker (N06 - Dark Minimalist)."""
 
+import html
+import json
 import os
 import sys
-import json
-import sqlite3
-import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime
+from typing import Optional
 
-# Thiết lập đường dẫn import
+import pandas as pd
+
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 GATEWAY_DIR = os.path.dirname(CURRENT_DIR)
+PROJECT_ROOT = os.path.dirname(GATEWAY_DIR)
 if GATEWAY_DIR not in sys.path:
     sys.path.insert(0, GATEWAY_DIR)
 
-from app.db import get_connection, init_db, get_event_statistics, DB_PATH
+from app.db import (
+    add_order,
+    get_all_orders,
+    get_connection,
+    get_event_statistics,
+    get_locker_state,
+    init_db,
+    reset_sample_orders,
+    update_locker_state,
+    update_order_status,
+)
+from app.ui_theme import (
+    STATE_DISPLAY,
+    fetch_cam_snapshot,
+    inject_base_css,
+    publish_cam_cmd,
+    render_camera_svg,
+    render_kpi_card,
+    render_topbar,
+)
 
-# Đảm bảo database đã sẵn sàng
 init_db()
 
-# Danh mục 8 loại sự kiện theo Mục 7 tài liệu đặc tả
 EVENT_TYPES = {
-    "DEPOSIT": {
-        "label": "Gửi hàng thành công",
-        "color": "#16a34a",
-        "bg_color": "#dcfce7",
-        "icon": "📥",
-        "severity": "SUCCESS"
-    },
-    "PICKUP": {
-        "label": "Nhận hàng thành công",
-        "color": "#0284c7",
-        "bg_color": "#e0f2fe",
-        "icon": "📤",
-        "severity": "INFO"
-    },
-    "DAMAGED": {
-        "label": "Phát hiện hàng móp/hỏng",
-        "color": "#ea580c",
-        "bg_color": "#ffedd5",
-        "icon": "⚠️",
-        "severity": "WARNING"
-    },
-    "QR_MISMATCH": {
-        "label": "Sai mã QR vận đơn",
-        "color": "#db2777",
-        "bg_color": "#fce7f3",
-        "icon": "❌",
-        "severity": "WARNING"
-    },
-    "TAMPER": {
-        "label": "Cảnh báo phá tủ / cạy cửa",
-        "color": "#dc2626",
-        "bg_color": "#fee2e2",
-        "icon": "🚨",
-        "severity": "CRITICAL"
-    },
-    "OTP_BRUTEFORCE": {
-        "label": "Dò mã OTP sai > 3 lần",
-        "color": "#7c3aed",
-        "bg_color": "#f3e8ff",
-        "icon": "⛔",
-        "severity": "CRITICAL"
-    },
-    "OVERDUE": {
-        "label": "Hàng lưu tủ quá hạn",
-        "color": "#d97706",
-        "bg_color": "#fef3c7",
-        "icon": "⏳",
-        "severity": "WARNING"
-    },
-    "DEVICE_OFFLINE": {
-        "label": "Thiết bị mất kết nối",
-        "color": "#475569",
-        "bg_color": "#f1f5f9",
-        "icon": "🔌",
-        "severity": "SECONDARY"
-    }
+    "DEPOSIT": {"label": "Gửi hàng", "pill": "pill-ok", "color": "#10b981"},
+    "PICKUP": {"label": "Nhận hàng", "pill": "pill-info", "color": "#3b82f6"},
+    "DAMAGED": {"label": "Hàng móp", "pill": "pill-warn", "color": "#f59e0b"},
+    "QR_MISMATCH": {"label": "Sai mã QR", "pill": "pill-warn", "color": "#f59e0b"},
+    "TAMPER": {"label": "Phá tủ", "pill": "pill-danger", "color": "#ef4444"},
+    "OTP_BRUTEFORCE": {"label": "Dò mã OTP", "pill": "pill-danger", "color": "#ef4444"},
+    "OVERDUE": {"label": "Quá hạn lưu tủ", "pill": "pill-warn", "color": "#f59e0b"},
+    "DEVICE_OFFLINE": {"label": "Mất kết nối", "pill": "pill-neutral", "color": "#64748b"},
+}
+
+EVENT_GROUPS = {
+    "ALL": ("Tất cả sự kiện", None),
+    "DELIVERY": ("Giao & nhận hàng (DEPOSIT / PICKUP)", ["DEPOSIT", "PICKUP"]),
+    "ISSUE": ("Bất thường hàng hóa (Hàng móp / Sai QR / Quá hạn)", ["DAMAGED", "QR_MISMATCH", "OVERDUE"]),
+    "SECURITY": ("An ninh & Thiết bị (Phá tủ / Dò OTP / Mất kết nối)", ["TAMPER", "OTP_BRUTEFORCE", "DEVICE_OFFLINE"]),
 }
 
 
 # ==============================================================================
-# PHẦN 1: CORE API DÙNG CHUNG CHO TOÀN BỘ HỆ THỐNG
+# PHẦN 1: API DÙNG CHUNG CHO BRIDGE, AI VÀ KIOSK
 # ==============================================================================
 
 def log_event(event_type: str, bay_id: int = 1, image_path: str = "", meta: dict = None, db_path: str = None) -> int:
-    """
-    API chuẩn để các module khác (Bridge, AI, Kiosk) gọi ghi nhận sự kiện.
-    Trả về ID của bản ghi sự kiện vừa tạo trong CSDL SQLite.
-    """
+    """Ghi nhận một sự kiện vào CSDL SQLite, trả về ID vừa tạo."""
     conn = get_connection(db_path)
     cursor = conn.cursor()
-    meta_clean = meta or {}
-    meta_json = json.dumps(meta_clean, ensure_ascii=False)
-
-    cursor.execute("""
+    meta_json = json.dumps(meta or {}, ensure_ascii=False)
+    cursor.execute(
+        """
         INSERT INTO events (event_type, bay_id, image_path, meta_json, timestamp)
         VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-    """, (event_type.upper(), bay_id, image_path or "", meta_json))
-
+        """,
+        (event_type.upper(), bay_id, image_path or "", meta_json),
+    )
     conn.commit()
     inserted_id = cursor.lastrowid
     conn.close()
     return inserted_id
 
 
-def get_events(bay_id: int = None, event_types: list = None, keyword: str = None, time_range: str = "ALL", limit: int = 200, db_path: str = None) -> list:
-    """Truy vấn danh sách sự kiện từ SQLite theo các bộ lọc đa chiều."""
+def get_events(
+    bay_id: int = None,
+    event_types: list = None,
+    keyword: str = None,
+    time_range: str = "ALL",
+    limit: int = 200,
+    db_path: str = None,
+) -> list:
+    """Truy vấn danh sách sự kiện từ SQLite theo các bộ lọc."""
     conn = get_connection(db_path)
     query = "SELECT * FROM events WHERE 1=1"
     params = []
@@ -160,386 +130,551 @@ def get_events(bay_id: int = None, event_types: list = None, keyword: str = None
 
 
 def seed_sample_events(db_path: str = None):
-    """Tạo bộ dữ liệu sự kiện mẫu phong phú bao gồm đủ 8 loại phục vụ chấm BTL."""
+    """Tạo bộ dữ liệu mẫu gồm đủ 8 loại sự kiện để kiểm thử giao diện."""
     samples = [
-        ("DEPOSIT", 1, "", {"tracking_code": "SPX123456", "shipper": "Shopee Express", "box_class": "BOX_OK", "box_conf": 0.95, "qr_code": "SPX123456"}),
+        ("DEPOSIT", 1, "", {"tracking_code": "SPX123456", "box_class": "BOX_OK", "box_conf": 0.95, "qr_code": "SPX123456", "qr_valid": True}),
         ("PICKUP", 1, "", {"tracking_code": "SPX123456", "method": "OTP", "user": "Nguyen Van A"}),
-        ("DAMAGED", 1, "", {"tracking_code": "GHN999111", "box_class": "BOX_DAMAGED", "box_conf": 0.91, "alert": "Hộp móp góc trái trên"}),
-        ("QR_MISMATCH", 1, "", {"expected": "VNP555666", "detected": "UNKNOWN_CODE_88", "reason": "QR trên hộp không khớp mã đã nhập"}),
-        ("DEPOSIT", 1, "", {"tracking_code": "GHN888999", "shipper": "Giao Hang Nhanh", "box_class": "BOX_OK", "box_conf": 0.97, "qr_code": "GHN888999"}),
-        ("OTP_BRUTEFORCE", 1, "", {"tracking_code": "GHN888999", "failed_attempts": 3, "lock_duration_sec": 60, "ip": "192.168.1.100"}),
+        ("DAMAGED", 1, "", {"tracking_code": "GHN999111", "box_class": "BOX_DAMAGED", "box_conf": 0.91, "alert": "Hộp móp góc trái"}),
+        ("QR_MISMATCH", 1, "", {"expected": "VNP555666", "detected": "UNKNOWN_CODE_88", "reason": "QR không khớp mã đơn"}),
+        ("DEPOSIT", 1, "", {"tracking_code": "GHN888999", "box_class": "BOX_OK", "box_conf": 0.97, "qr_code": "GHN888999", "qr_valid": True}),
+        ("OTP_BRUTEFORCE", 1, "", {"tracking_code": "GHN888999", "failed_attempts": 3, "lock_duration_sec": 60}),
         ("OVERDUE", 1, "", {"tracking_code": "GHN888999", "hours_in_locker": 49.5, "threshold_hours": 48}),
-        ("TAMPER", 1, "", {"alert": "Tủ đang khóa nhưng phát hiện mất hàng bất thường", "sensors": "IR=0, Ultrasonic=45cm"}),
+        ("TAMPER", 1, "", {"alert": "Tủ khóa nhưng mất hàng bất thường", "sensors": "IR=0, Ultrasonic=20cm"}),
         ("DEVICE_OFFLINE", 1, "", {"device": "LOCKER_CAM", "duration_sec": 45, "cause": "Heartbeat timeout"}),
-        ("PICKUP", 1, "", {"tracking_code": "GHN888999", "method": "CoreIOT_RPC_Admin", "user": "Quan Tri Vien Tran B"})
+        ("PICKUP", 1, "", {"tracking_code": "GHN888999", "method": "CoreIOT_RPC", "user": "Admin"}),
     ]
     for ev_type, bay, img, meta in samples:
         log_event(ev_type, bay_id=bay, image_path=img, meta=meta, db_path=db_path)
 
 
 def generate_svg_preview(event_type: str, meta: dict) -> str:
-    """Tạo ảnh vector SVG giả lập màn hình camera AI Edge phục vụ đối soát trực quan."""
+    """Tạo khung preview ảnh ROI tối giản (Dark theme) khi chưa có ảnh chụp thật."""
     box_class = meta.get("box_class", "BOX_OK")
     conf = meta.get("box_conf", 0.95)
-    tracking = meta.get("tracking_code", meta.get("expected", "NO_CODE"))
+    tracking = html.escape(str(meta.get("tracking_code", meta.get("expected", "")) or "NO_CODE")[:11])
 
-    if event_type == "DAMAGED" or box_class == "BOX_DAMAGED":
-        stroke_color = "#ef4444"
-        badge_text = f"AI: BOX_DAMAGED ({conf*100:.0f}%)"
-        box_style = "stroke-dasharray: 6 3;"
+    if event_type in ("DAMAGED", "TAMPER", "OTP_BRUTEFORCE") or box_class == "BOX_DAMAGED":
+        stroke = "#ef4444"
+        tag = f"{event_type} · {float(conf)*100:.0f}%" if "box_conf" in meta else event_type
     elif event_type == "DEPOSIT":
-        stroke_color = "#22c55e"
-        badge_text = f"AI: BOX_OK ({conf*100:.0f}%)"
-        box_style = ""
-    elif event_type == "QR_MISMATCH":
-        stroke_color = "#ec4899"
-        badge_text = "QR MISMATCH"
-        box_style = ""
-    elif event_type == "TAMPER":
-        stroke_color = "#dc2626"
-        badge_text = "ALARM: TAMPER DETECTED"
-        box_style = ""
+        stroke = "#10b981"
+        tag = f"BOX_OK · {float(conf)*100:.0f}%"
+    elif event_type in ("QR_MISMATCH", "OVERDUE"):
+        stroke = "#f59e0b"
+        tag = event_type
     else:
-        stroke_color = "#3b82f6"
-        badge_text = f"{event_type}"
-        box_style = ""
+        stroke = "#3b82f6"
+        tag = event_type
 
-    svg = f"""
-    <svg width="220" height="150" viewBox="0 0 220 150" xmlns="http://www.w3.org/2000/svg" style="background:#0f172a; border-radius:8px; border:1px solid #334155;">
-        <!-- Camera grid overlay -->
-        <line x1="20" y1="50" x2="200" y2="50" stroke="#1e293b" stroke-width="1"/>
-        <line x1="20" y1="100" x2="200" y2="100" stroke="#1e293b" stroke-width="1"/>
-        <line x1="75" y1="20" x2="75" y2="130" stroke="#1e293b" stroke-width="1"/>
-        <line x1="145" y1="20" x2="145" y2="130" stroke="#1e293b" stroke-width="1"/>
+    return (
+        '<svg viewBox="0 0 240 132" width="100%" xmlns="http://www.w3.org/2000/svg" '
+        'style="background:#080d1a; border-radius:8px; border:1px solid #1e293b; display:block;">'
+        f'<rect x="30" y="22" width="180" height="92" rx="4" fill="{stroke}" fill-opacity="0.08" stroke="{stroke}" stroke-width="1.5"/>'
+        f'<rect x="30" y="10" width="128" height="16" rx="3" fill="{stroke}"/>'
+        f'<text x="36" y="21" fill="#ffffff" font-family="sans-serif" font-size="9" font-weight="700">{html.escape(tag)}</text>'
+        '<rect x="74" y="42" width="92" height="54" rx="4" fill="#131c2e" stroke="#334155"/>'
+        f'<text x="120" y="73" fill="#e2e8f0" font-family="monospace" font-size="11" font-weight="bold" text-anchor="middle">{tracking}</text>'
+        '</svg>'
+    )
 
-        <!-- Bounding Box TinyML ROI -->
-        <rect x="45" y="30" width="130" height="90" fill="none" stroke="{stroke_color}" stroke-width="2.5" {box_style} rx="4"/>
-        
-        <!-- ROI Corner brackets -->
-        <path d="M 40 40 L 40 30 L 50 30" fill="none" stroke="{stroke_color}" stroke-width="3"/>
-        <path d="M 180 40 L 180 30 L 170 30" fill="none" stroke="{stroke_color}" stroke-width="3"/>
-        <path d="M 40 110 L 40 120 L 50 120" fill="none" stroke="{stroke_color}" stroke-width="3"/>
-        <path d="M 180 110 L 180 120 L 170 120" fill="none" stroke="{stroke_color}" stroke-width="3"/>
 
-        <!-- Package representation -->
-        <rect x="65" y="45" width="90" height="60" fill="#334155" opacity="0.7" rx="3"/>
-        <text x="110" y="80" fill="#94a3b8" font-family="monospace" font-size="11" text-anchor="middle">{tracking[:10]}</text>
+def _resolve_image_path(raw_path: Optional[str]) -> Optional[str]:
+    """Chuẩn hóa đường dẫn ảnh bằng chứng nếu lưu tương đối."""
+    if not raw_path:
+        return None
+    if os.path.exists(raw_path):
+        return raw_path
+    for base in (GATEWAY_DIR, PROJECT_ROOT, CURRENT_DIR):
+        candidate = os.path.join(base, raw_path)
+        if os.path.exists(candidate):
+            return candidate
+    return None
 
-        <!-- Detection Badge -->
-        <rect x="45" y="12" width="130" height="18" fill="{stroke_color}" rx="3"/>
-        <text x="110" y="25" fill="#ffffff" font-family="sans-serif" font-size="10" font-weight="bold" text-anchor="middle">{badge_text}</text>
-    </svg>
-    """
-    return svg
+
+def _format_event_summary(event_type: str, meta: dict) -> str:
+    """Chuyển metadata kỹ thuật thành mô tả tiếng Việt ngắn gọn cho Admin."""
+    parts = []
+    if "box_class" in meta:
+        conf_txt = f" ({float(meta['box_conf'])*100:.0f}%)" if "box_conf" in meta else ""
+        parts.append(f"AI: <b style='color:#f1f5f9;'>{html.escape(str(meta['box_class']))}{conf_txt}</b>")
+    if meta.get("qr_valid") is True:
+        parts.append("QR: <span style='color:#34d399;'>Khớp vận đơn</span>")
+    elif event_type == "QR_MISMATCH":
+        exp = html.escape(str(meta.get("expected", "?")))
+        det = html.escape(str(meta.get("detected", "?")))
+        parts.append(f"Mong đợi <b>{exp}</b> · Đọc được <span style='color:#fbbf24;'>{det}</span>")
+    if "method" in meta:
+        parts.append(f"Mở bằng: <b style='color:#f1f5f9;'>{html.escape(str(meta['method']))}</b>")
+    if "user" in meta:
+        parts.append(f"Người nhận: {html.escape(str(meta['user']))}")
+    if "failed_attempts" in meta:
+        parts.append(f"Sai OTP: <b style='color:#f87171;'>{meta['failed_attempts']}/3</b> (khóa {meta.get('lock_duration_sec', 60)}s)")
+    if "hours_in_locker" in meta:
+        parts.append(f"Lưu tủ: <b style='color:#fbbf24;'>{meta['hours_in_locker']} giờ</b>")
+    if "device" in meta:
+        parts.append(f"Thiết bị: <b>{html.escape(str(meta['device']))}</b> ({html.escape(str(meta.get('cause', '')))})")
+    if "alert" in meta:
+        parts.append(f"<span style='color:#f87171;'>{html.escape(str(meta['alert']))}</span>")
+    if "stage" in meta and meta["stage"] == "DOOR_OPENED":
+        parts.append("Đã mở cửa chờ đặt hàng")
+
+    if not parts:
+        return html.escape(json.dumps(meta, ensure_ascii=False))
+    return " &nbsp;·&nbsp; ".join(parts)
 
 
 # ==============================================================================
-# PHẦN 2: GIAO DIỆN STREAMLIT AUDIT DASHBOARD (N06)
+# PHẦN 2: GIAO DIỆN QUẢN TRỊ & NHẬT KÝ SỰ KIỆN
 # ==============================================================================
 
-def render_dashboard():
+def render_dashboard(embedded: bool = False):
     import streamlit as st
 
-    # Cấu hình an toàn cho Streamlit
     try:
         st.set_page_config(
-            page_title="AIoT Locker - Event Recorder & Audit",
-            page_icon="🛡️",
+            page_title="Smart Locker · Quản Trị & Nhật Ký",
+            page_icon="SL",
             layout="wide",
-            initial_sidebar_state="expanded"
+            initial_sidebar_state="collapsed",
         )
     except Exception:
-        pass  # Đã cấu hình ở trang chính Kiosk
+        pass
 
-    # Custom CSS cho Audit Dashboard phong cách Enterprise
-    st.markdown("""
-    <style>
-        html, body, [class*="css"] {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        }
-        .admin-header {
-            background: linear-gradient(135deg, #091e3a 0%, #173357 50%, #204066 100%);
-            color: #ffffff;
-            padding: 22px 28px;
-            border-radius: 14px;
-            margin-bottom: 24px;
-            border: 1px solid #2d5584;
-            box-shadow: 0 4px 20px rgba(9, 30, 58, 0.25);
-        }
-        .admin-title {
-            font-size: 24px;
-            font-weight: 800;
-            margin: 0;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        .admin-sub {
-            font-size: 13px;
-            color: #93c5fd;
-            margin-top: 5px;
-            font-weight: 500;
+    inject_base_css(st)
+
+    if "admin_cam_ip" not in st.session_state:
+        st.session_state.admin_cam_ip = os.getenv("CAM_HOST", "").strip()
+    if "admin_cam_img" not in st.session_state:
+        st.session_state.admin_cam_img = None
+    if "admin_cam_err" not in st.session_state:
+        st.session_state.admin_cam_err = ""
+    if "ev_visible_count" not in st.session_state:
+        st.session_state.ev_visible_count = 20
+
+    @st.cache_data(ttl=2)
+    def _cached_locker_state() -> dict:
+        return get_locker_state(1) or {
+            "state": "EMPTY", "locked": 1, "box_class": "EMPTY", "height_mm": 0, "current_tracking": ""
         }
 
-        /* Thẻ sự kiện timeline */
-        .timeline-card {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 12px;
-            padding: 16px 20px;
-            margin-bottom: 14px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.04);
-            transition: all 0.2s ease;
-        }
-        .timeline-card:hover {
-            border-color: #94a3b8;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.08);
-        }
+    @st.cache_data(ttl=2)
+    def _cached_stats() -> dict:
+        return get_event_statistics()
 
-        .event-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 700;
-        }
-    </style>
-    """, unsafe_allow_html=True)
+    @st.cache_data(ttl=2)
+    def _cached_orders(status_filter: str = "ALL") -> list:
+        return get_all_orders(status_filter)
 
-    # --- SIDEBAR: BỘ LỌC DỮ LIỆU ĐA CHIỀU ---
-    st.sidebar.markdown("### 🔍 Bộ Lọc Sự Kiện")
-
-    # 1. Chọn loại sự kiện
-    selected_types = st.sidebar.multiselect(
-        "Phân loại sự kiện (8 loại Mục 7):",
-        options=list(EVENT_TYPES.keys()),
-        format_func=lambda x: f"{EVENT_TYPES[x]['icon']} {EVENT_TYPES[x]['label']}",
-        default=list(EVENT_TYPES.keys())
-    )
-
-    # Phím tắt chọn nhanh
-    col_f1, col_f2 = st.sidebar.columns(2)
-    with col_f1:
-        if st.sidebar.button("🚨 Chỉ An Ninh"):
-            selected_types = ["DAMAGED", "TAMPER", "OTP_BRUTEFORCE", "QR_MISMATCH"]
-    with col_f2:
-        if st.sidebar.button("📦 Chỉ Giao Nhận"):
-            selected_types = ["DEPOSIT", "PICKUP", "OVERDUE"]
-
-    # 2. Bộ lọc thời gian
-    time_filter = st.sidebar.selectbox(
-        "Khoảng thời gian:",
-        options=["ALL", "TODAY", "3_DAYS", "7_DAYS"],
-        format_func=lambda x: {
-            "ALL": "Toàn bộ lịch sử",
-            "TODAY": "Hôm nay",
-            "3_DAYS": "3 ngày gần nhất",
-            "7_DAYS": "7 ngày qua"
-        }.get(x, x)
-    )
-
-    # 3. Lọc theo ngăn tủ
-    bay_choice = st.sidebar.selectbox("Ngăn tủ (Bay ID):", ["Tất cả ngăn", "Ngăn 1 (Bay 1)"])
-    bay_filter = 1 if bay_choice == "Ngăn 1 (Bay 1)" else None
-
-    # 4. Tìm kiếm từ khóa
-    keyword_filter = st.sidebar.text_input("Tìm kiếm mã đơn / mô tả:", placeholder="Ví dụ: SPX123456").strip()
-
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("### 🛠️ Quản Trị Dữ Liệu Demo")
-    if st.sidebar.button("✨ Nạp 10 Sự Kiện Mẫu Phong Phú", use_container_width=True):
-        seed_sample_events()
-        st.sidebar.success("Đã nạp 10 sự kiện mẫu đủ 8 loại!")
-        st.rerun()
-
-    if st.sidebar.button("🗑️ Xóa Sạch Bảng Sự Kiện", use_container_width=True):
-        conn = get_connection()
-        conn.execute("DELETE FROM events")
-        conn.commit()
-        conn.close()
-        st.sidebar.warning("Đã xóa toàn bộ nhật ký!")
-        st.rerun()
-
-
-    # --- HEADER DASHBOARD ---
-    st.markdown("""
-    <div class="admin-header">
-        <div class="admin-title">🛡️ EVENT RECORDER & AUDIT DASHBOARD</div>
-        <div class="admin-sub">Hệ thống Giám định Chứng cứ số, Quản trị Rủi ro & Đối soát Tranh chấp AIoT (Yếu tố Nâng cao N06: +1.0 Điểm)</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    # Lấy số liệu thống kê thời gian thực từ CSDL
-    stats = get_event_statistics()
-
-    # Hiển thị 4 thẻ KPI nổi bật
-    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-    with kpi1:
-        st.metric(
-            label="📦 Lượt Gửi Hàng (DEPOSIT)",
-            value=f"{stats['deposit_count']}",
-            delta=f"Hoàn thành: {stats['pickup_count']} đơn"
-        )
-    with kpi2:
-        st.metric(
-            label="⚠️ Tỷ lệ Hàng Móp (TinyML)",
-            value=f"{stats['damaged_rate']}%",
-            delta=f"{stats['damaged_count']} kiện hỏng",
-            delta_color="inverse"
-        )
-    with kpi3:
-        st.metric(
-            label="⏱️ Lưu Tủ Trung Bình",
-            value=f"{stats['avg_storage_minutes']} phút",
-            delta="Mục tiêu: < 48 giờ"
-        )
-    with kpi4:
-        st.metric(
-            label="🚨 Cảnh Báo An Ninh",
-            value=f"{stats['security_count']}",
-            delta="Phá tủ / Dò OTP" if stats['security_count'] > 0 else "An toàn",
-            delta_color="inverse"
+    @st.cache_data(ttl=2)
+    def _cached_events(
+        event_types_tuple: Optional[tuple] = None,
+        keyword: str = "",
+        time_range: str = "ALL",
+        limit: int = 200,
+    ) -> list:
+        return get_events(
+            bay_id=None,
+            event_types=list(event_types_tuple) if event_types_tuple else None,
+            keyword=keyword or None,
+            time_range=time_range,
+            limit=limit,
         )
 
-    st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+    @st.dialog("Bằng chứng số & Chi tiết sự kiện", width="large")
+    def _open_evidence_modal(ev_data: dict):
+        info_m = EVENT_TYPES.get(ev_data["event_type"], {"label": ev_data["event_type"], "pill": "pill-neutral"})
+        st.markdown(
+            '<div class="panel-header">'
+            f'<div><span class="gw-status-pill {info_m["pill"]}">{html.escape(info_m["label"])}</span>'
+            f'<span class="panel-meta" style="margin-left:8px;">Ngăn L{ev_data["bay_id"]} · {html.escape(ev_data["event_type"])}</span></div>'
+            f'<span class="panel-meta" style="font-family:monospace;">#{ev_data["id"]} · {html.escape(str(ev_data["timestamp"]))}</span>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        resolved = _resolve_image_path(ev_data.get("image_path"))
+        if resolved:
+            st.image(resolved, width="stretch")
+        else:
+            st.markdown(generate_svg_preview(ev_data["event_type"], ev_data["meta"]), unsafe_allow_html=True)
+            st.caption("Sự kiện chưa có ảnh JPEG từ ESP32-CAM (đang hiển thị mô phỏng ROI).")
+        st.markdown("**Dữ liệu chi tiết (JSON):**")
+        st.json(ev_data["meta"])
 
-    # --- KHU VỰC BIỂU ĐỒ PHÂN TÍCH (OFFLINE NATIVE CHARTS) ---
-    with st.expander("📊 Báo Cáo Phân Tích & Biểu Đồ Thống Kê (Nhấn để xem)", expanded=True):
-        chart_col1, chart_col2 = st.columns(2)
+    # Thanh điều khiển Live Telemetry (theo chuẩn Real-Time Operations)
+    ctrl_l, ctrl_r = st.columns([5.2, 1.3], gap="small")
+    with ctrl_r:
+        live_telemetry = st.toggle("Live (5s)", value=True, key="ev_live_toggle")
 
-        # Lấy dữ liệu toàn bộ để vẽ biểu đồ
-        all_raw_events = get_events(limit=500)
+    @st.fragment(run_every=5 if live_telemetry else None)
+    def _render_live_header_and_kpis():
+        lkr = _cached_locker_state()
+        f_state = lkr.get("state", "EMPTY")
+        s_label, _, _ = STATE_DISPLAY.get(f_state, (f_state, "pill-neutral", ""))
+        st_stats = _cached_stats()
+        o_all = _cached_orders("ALL")
+        p_count = sum(1 for o in o_all if o["status"] == "PENDING")
+        now_str = datetime.now().strftime("%H:%M:%S")
+        mode_str = "Live 5s" if live_telemetry else "Tạm dừng"
 
-        with chart_col1:
-            st.markdown("##### 📌 Phân Bổ Theo Loại Sự Kiện")
-            if all_raw_events:
-                type_counts = {}
-                for e in all_raw_events:
-                    et = e["event_type"]
-                    lbl = EVENT_TYPES.get(et, {}).get("label", et)
-                    type_counts[lbl] = type_counts.get(lbl, 0) + 1
-                df_pie = pd.DataFrame(list(type_counts.items()), columns=["Loại Sự Kiện", "Số Lượng"]).set_index("Loại Sự Kiện")
-                st.bar_chart(df_pie, use_container_width=True)
-            else:
-                st.caption("Chưa có dữ liệu để lập biểu đồ.")
+        render_topbar(
+            st,
+            fsm_state=f_state,
+            subtitle="PC IoT Gateway · Giám sát ngăn tủ, Quản lý đơn hàng & Bằng chứng sự kiện",
+            updated_label=f"{mode_str} · {now_str} · {st_stats['total_events']} sự kiện · {p_count} đơn chờ",
+        )
 
-        with chart_col2:
-            st.markdown("##### 📈 Tần Suất Sự Kiện Theo Ngày")
-            if all_raw_events:
-                daily_counts = {}
-                for e in all_raw_events:
-                    day = e["timestamp"].split(" ")[0] if e["timestamp"] else "N/A"
-                    daily_counts[day] = daily_counts.get(day, 0) + 1
-                df_daily = pd.DataFrame(list(daily_counts.items()), columns=["Ngày", "Lượt Sự Kiện"]).set_index("Ngày")
-                st.line_chart(df_daily, use_container_width=True)
-            else:
-                st.caption("Chưa có dữ liệu theo ngày.")
+        if embedded:
+            _, nav_r = st.columns([5.2, 1.1])
+            with nav_r:
+                if st.button("← Quay lại Kiosk", key="btn_back_kiosk", width="stretch"):
+                    st.switch_page("kiosk.py")
 
-    st.markdown("<hr style='margin: 18px 0; border: none; border-top: 1px solid #e2e8f0;'>", unsafe_allow_html=True)
-
-    # --- TRUY VẤN VÀ HIỂN THỊ DÒNG THỜI GIAN SỰ KIỆN ---
-    filtered_events = get_events(
-        bay_id=bay_filter,
-        event_types=selected_types,
-        keyword=keyword_filter,
-        time_range=time_filter
-    )
-
-    header_col1, header_col2 = st.columns([3, 1])
-    with header_col1:
-        st.subheader(f"📋 Dòng Thời Gian Sự Kiện ({len(filtered_events)} kết quả)")
-    with header_col2:
-        if filtered_events:
-            df_export = pd.DataFrame([{
-                "ID": e["id"],
-                "Thời gian": e["timestamp"],
-                "Loại sự kiện": e["event_type"],
-                "Ngăn": e["bay_id"],
-                "Chi tiết meta": json.dumps(e["meta"], ensure_ascii=False)
-            } for e in filtered_events])
-            # Chuẩn hóa UTF-8 BOM cho Excel
-            csv_bytes = df_export.to_csv(index=False).encode("utf-8-sig")
-            st.download_button(
-                label="📥 Xuất Báo Cáo CSV (Excel)",
-                data=csv_bytes,
-                file_name=f"event_audit_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
-                mime="text/csv",
-                use_container_width=True
+        k1, k2, k3, k4 = st.columns(4, gap="small")
+        l_txt = "Đang khóa" if lkr.get("locked", 1) == 1 else "Đang mở"
+        t_txt = lkr.get("current_tracking") or "Không có"
+        with k1:
+            st.markdown(
+                render_kpi_card("TRẠNG THÁI NGĂN L1", s_label, f"{l_txt} · Đơn: {t_txt}"),
+                unsafe_allow_html=True,
+            )
+        with k2:
+            st.markdown(
+                render_kpi_card(
+                    "GIAO NHẬN",
+                    f"{st_stats['deposit_count']} gửi · {st_stats['pickup_count']} nhận",
+                    f"Lưu tủ TB: {st_stats['avg_storage_minutes']} phút",
+                ),
+                unsafe_allow_html=True,
+            )
+        with k3:
+            st.markdown(
+                render_kpi_card(
+                    "TỶ LỆ HÀNG MÓP",
+                    f"{st_stats['damaged_rate']}%",
+                    f"{st_stats['damaged_count']} kiện phát hiện lỗi",
+                    progress_pct=st_stats["damaged_rate"],
+                ),
+                unsafe_allow_html=True,
+            )
+        with k4:
+            sec_sub = "Phá tủ / Dò OTP sai" if st_stats["security_count"] > 0 else "Chưa ghi nhận bất thường"
+            st.markdown(
+                render_kpi_card("CẢNH BÁO AN NINH", str(st_stats["security_count"]), sec_sub),
+                unsafe_allow_html=True,
             )
 
-    if not filtered_events:
-        st.info("Không có bản ghi sự kiện nào phù hợp với bộ lọc hiện tại. Nhấn '✨ Nạp 10 Sự Kiện Mẫu Phong Phú' ở thanh bên trái để xem dữ liệu demo.")
-    else:
-        for ev in filtered_events:
-            info = EVENT_TYPES.get(ev["event_type"], {
-                "label": ev["event_type"],
-                "color": "#475569",
-                "bg_color": "#f1f5f9",
-                "icon": "📌"
-            })
-            meta = ev["meta"]
+    _render_live_header_and_kpis()
 
-            with st.container():
-                st.markdown(f"""
-                <div class="timeline-card">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                        <div>
-                            <span class="event-badge" style="background-color: {info['bg_color']}; color: {info['color']}; border: 1px solid {info['color']}40;">
-                                {info['icon']} <b>{info['label']}</b> ({ev['event_type']})
-                            </span>
-                            <span style="margin-left: 10px; font-weight: 600; font-size: 13px; color: #334155;">
-                                📍 Ngăn {ev['bay_id']}
-                            </span>
-                        </div>
-                        <span style="color: #64748b; font-size: 13px; font-family: monospace;">
-                            🕒 {ev['timestamp']} | Event #{ev['id']}
-                        </span>
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
+    locker = _cached_locker_state()
+    fsm_state = locker.get("state", "EMPTY")
+    state_label, state_pill, _ = STATE_DISPLAY.get(fsm_state, (fsm_state, "pill-neutral", ""))
+    lock_txt = "Đang khóa" if locker.get("locked", 1) == 1 else "Đang mở"
+    track_txt = locker.get("current_tracking") or "Không có"
 
-                col_details, col_evidence = st.columns([2.5, 1])
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
-                with col_details:
-                    # Liệt kê các thẻ dữ liệu meta
-                    detail_items = []
-                    if "tracking_code" in meta:
-                        detail_items.append(f"Mã vận đơn: <b>{meta['tracking_code']}</b>")
-                    if "box_class" in meta:
-                        detail_items.append(f"TinyML Phân loại: <b>{meta['box_class']}</b>")
-                    if "box_conf" in meta:
-                        detail_items.append(f"Độ tin cậy: <b>{float(meta['box_conf'])*100:.1f}%</b>")
-                    if "qr_code" in meta:
-                        detail_items.append(f"Mã QR đọc được: <b>{meta['qr_code']}</b>")
-                    if "user" in meta:
-                        detail_items.append(f"Người nhận / Tác nhân: <b>{meta['user']}</b>")
-                    if "method" in meta:
-                        detail_items.append(f"Phương thức mở: <b>{meta['method']}</b>")
-                    if "failed_attempts" in meta:
-                        detail_items.append(f"Số lần nhập sai: <b style='color:red;'>{meta['failed_attempts']}/3</b>")
-                    if "alert" in meta:
-                        detail_items.append(f"Cảnh báo: <b style='color:#dc2626;'>{meta['alert']}</b>")
+    tab_events, tab_admin, tab_analytics = st.tabs([
+        "Nhật ký & Bằng chứng",
+        "Quản lý Đơn & Ngăn tủ",
+        "Thống kê & Báo cáo",
+    ])
 
-                    if detail_items:
-                        st.markdown("<p style='font-size:14px; margin:4px 0;'>" + " &nbsp;•&nbsp; ".join(detail_items) + "</p>", unsafe_allow_html=True)
+    # ==========================================================================
+    # TAB 1: NHẬT KÝ SỰ KIỆN & BẰNG CHỨNG SỐ
+    # ==========================================================================
+    with tab_events:
+        with st.container(border=True):
+            f1, f2, f3, f4 = st.columns([1.6, 1.3, 1.1, 1.4], gap="small")
+            with f1:
+                group_key = st.selectbox(
+                    "Nhóm sự kiện",
+                    options=list(EVENT_GROUPS.keys()),
+                    format_func=lambda k: EVENT_GROUPS[k][0],
+                )
+            with f2:
+                group_types = EVENT_GROUPS[group_key][1] or list(EVENT_TYPES.keys())
+                type_choice = st.selectbox(
+                    "Loại cụ thể",
+                    options=["ALL"] + group_types,
+                    format_func=lambda k: "Tất cả trong nhóm" if k == "ALL" else f"{EVENT_TYPES[k]['label']} ({k})",
+                )
+            with f3:
+                time_filter = st.selectbox(
+                    "Thời gian",
+                    options=["ALL", "TODAY", "3_DAYS", "7_DAYS"],
+                    format_func=lambda x: {
+                        "ALL": "Tất cả",
+                        "TODAY": "Hôm nay",
+                        "3_DAYS": "3 ngày qua",
+                        "7_DAYS": "7 ngày qua",
+                    }.get(x, x),
+                )
+            with f4:
+                keyword_filter = st.text_input("Tìm mã đơn / từ khóa", placeholder="VD: SPX123456").strip()
 
-                    # Chi tiết JSON mở rộng
-                    with st.expander("🔍 Xem Chứng Cứ Dữ Liệu Số (JSON Payload)"):
-                        st.json(meta)
+        active_types = [type_choice] if type_choice != "ALL" else EVENT_GROUPS[group_key][1]
+        filtered_events = _cached_events(
+            event_types_tuple=tuple(active_types) if active_types else None,
+            keyword=keyword_filter,
+            time_range=time_filter,
+        )
 
-                with col_evidence:
-                    # Hiển thị ảnh chụp thực tế hoặc SVG mô phỏng Camera
-                    if ev["image_path"] and os.path.exists(ev["image_path"]):
-                        st.image(ev["image_path"], caption=f"Ảnh thật #{ev['id']}", use_container_width=True)
-                    else:
-                        svg_code = generate_svg_preview(ev["event_type"], meta)
-                        st.markdown(svg_code, unsafe_allow_html=True)
-                        st.caption("📷 Mô phỏng Camera AI Edge & Bounding Box")
+        # Thanh công cụ danh sách
+        t1, t2, t3, t4 = st.columns([2.6, 1.1, 1.1, 1.0], gap="small")
+        with t1:
+            st.markdown(f"<div style='padding-top:10px; font-weight:700;'>Danh sách sự kiện ({len(filtered_events)} bản ghi)</div>", unsafe_allow_html=True)
+        with t2:
+            if filtered_events:
+                df_export = pd.DataFrame([
+                    {
+                        "ID": e["id"],
+                        "Thoi_gian": e["timestamp"],
+                        "Loai_su_kien": e["event_type"],
+                        "Ngan": e["bay_id"],
+                        "Duong_dan_anh": e["image_path"],
+                        "Chi_tiet": json.dumps(e["meta"], ensure_ascii=False),
+                    }
+                    for e in filtered_events
+                ])
+                st.download_button(
+                    label="Xuất CSV",
+                    data=df_export.to_csv(index=False).encode("utf-8-sig"),
+                    file_name=f"locker_events_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                    mime="text/csv",
+                    width="stretch",
+                )
+        with t3:
+            if st.button("Nạp mẫu (8 loại)", key="ev_seed", width="stretch"):
+                seed_sample_events()
+                st.cache_data.clear()
+                st.rerun()
+        with t4:
+            if st.button("Xóa nhật ký", key="ev_clear", width="stretch"):
+                conn = get_connection()
+                conn.execute("DELETE FROM events")
+                conn.commit()
+                conn.close()
+                st.cache_data.clear()
+                st.rerun()
 
-                st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+        if not filtered_events:
+            st.info("Chưa có sự kiện nào khớp bộ lọc. Bạn có thể bấm 'Nạp mẫu (8 loại)' để xem đầy đủ 8 tình huống kiểm toán hoặc thao tác gửi/nhận trên Kiosk.")
+        else:
+            visible_limit = st.session_state.ev_visible_count
+            visible_events = filtered_events[:visible_limit]
+            for ev in visible_events:
+                info = EVENT_TYPES.get(ev["event_type"], {"label": ev["event_type"], "pill": "pill-neutral"})
+                meta = ev["meta"]
+                tracking = meta.get("tracking_code") or meta.get("expected") or ""
+                plate_html = f'<span class="code-plate-sm">{html.escape(str(tracking))}</span>' if tracking else ""
+                summary_html = _format_event_summary(ev["event_type"], meta)
+
+                with st.container(border=True):
+                    col_info, col_img = st.columns([3.5, 1], gap="medium")
+                    with col_info:
+                        header_html = (
+                            '<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">'
+                            f'<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">'
+                            f'<span class="gw-status-pill {info["pill"]}">{html.escape(info["label"])}</span>'
+                            f'{plate_html}'
+                            f'<span class="panel-meta">Ngăn L{ev["bay_id"]} · {html.escape(ev["event_type"])}</span>'
+                            '</div>'
+                            f'<span class="panel-meta" style="font-family:monospace;">#{ev["id"]} · {html.escape(str(ev["timestamp"]))}</span>'
+                            '</div>'
+                            f'<div style="font-size:13.5px; color:#94a3b8; line-height:1.55;">{summary_html}</div>'
+                        )
+                        st.markdown(header_html, unsafe_allow_html=True)
+
+                    with col_img:
+                        resolved_path = _resolve_image_path(ev.get("image_path"))
+                        if resolved_path:
+                            st.image(resolved_path, width="stretch")
+                        else:
+                            st.markdown(generate_svg_preview(ev["event_type"], meta), unsafe_allow_html=True)
+                        if st.button("Xem chi tiết", key=f"ev_zoom_{ev['id']}", width="stretch"):
+                            _open_evidence_modal(ev)
+
+            if len(filtered_events) > visible_limit:
+                remaining_ev = len(filtered_events) - visible_limit
+                if st.button(f"Xem thêm 20 sự kiện (còn {remaining_ev} bản ghi)", key="ev_load_more", width="stretch"):
+                    st.session_state.ev_visible_count += 20
+                    st.rerun()
+
+    # ==========================================================================
+    # TAB 2: QUẢN LÝ ĐƠN HÀNG & ĐIỀU KHIỂN NGĂN TỦ (ADMIN OPERATIONS)
+    # ==========================================================================
+    with tab_admin:
+        adm_left, adm_right = st.columns([1, 1.3], gap="medium")
+
+        with adm_left:
+            with st.container(border=True):
+                st.markdown('<div class="panel-header"><span class="panel-title">Giám sát & Điều khiển Ngăn L1</span><span class="panel-meta">20×20×20 cm</span></div>', unsafe_allow_html=True)
+
+                card_mod = ""
+                if fsm_state in ("OCCUPIED", "VERIFYING"):
+                    card_mod = "bay-occupied"
+                elif fsm_state == "REJECTED":
+                    card_mod = "bay-warn"
+                elif fsm_state == "TAMPER":
+                    card_mod = "bay-danger"
+
+                height_cm = round((locker.get("height_mm") or 0) / 10.0, 1)
+                box_cls = locker.get("box_class") or "EMPTY"
+                occupied_since = locker.get("occupied_since") or "—"
+                bay_html = (
+                    f'<div class="bay-card {card_mod}">'
+                    '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">'
+                    '<span style="font-size:18px; font-weight:800; color:#f8fafc;">Ngăn L1</span>'
+                    f'<span class="gw-status-pill {state_pill}">{html.escape(state_label)}</span>'
+                    '</div>'
+                    f'<div style="font-size:13px; color:#cbd5e1; margin-bottom:6px;">Đơn hiện tại: <b>{html.escape(track_txt)}</b></div>'
+                    f'<div style="font-size:12.5px; color:#94a3b8; display:flex; justify-content:space-between;">'
+                    f'<span>AI: <b style="color:#e2e8f0;">{html.escape(box_cls)}</b></span>'
+                    f'<span>Cao: <b style="color:#e2e8f0;">{height_cm} cm</b></span>'
+                    f'<span>Chốt: <b style="color:#e2e8f0;">{lock_txt}</b></span>'
+                    '</div>'
+                    f'<div style="font-size:11.5px; color:#64748b; margin-top:6px;">Lưu tủ từ: {html.escape(str(occupied_since))}</div>'
+                    '</div>'
+                )
+                st.markdown(bay_html, unsafe_allow_html=True)
+
+                b1, b2, b3 = st.columns(3, gap="small")
+                with b1:
+                    if st.button("Mở tủ từ xa", key="adm_unlock", width="stretch"):
+                        update_locker_state(1, state="OPEN_PICKUP", locked=0)
+                        ok_m, msg_m = publish_cam_cmd("unlockLocker", {})
+                        log_event("PICKUP", bay_id=1, meta={"tracking_code": locker.get("current_tracking") or "ADMIN", "method": "Admin_Remote"})
+                        st.toast(msg_m)
+                        st.cache_data.clear()
+                        st.rerun()
+                with b2:
+                    if st.button("Reset EMPTY", key="adm_reset", width="stretch"):
+                        update_locker_state(1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0)
+                        _, msg_m = publish_cam_cmd("resetLocker", {})
+                        st.toast(msg_m)
+                        st.cache_data.clear()
+                        st.rerun()
+                with b3:
+                    if st.button("Làm mới", key="adm_refresh", width="stretch"):
+                        st.cache_data.clear()
+                        st.rerun()
+
+                st.markdown("---")
+                st.markdown('<div class="panel-title" style="margin-bottom:8px;">Camera ESP32-S3-CAM</div>', unsafe_allow_html=True)
+                cam_in = st.text_input("Địa chỉ IP Camera:", value=st.session_state.admin_cam_ip, placeholder="VD: 192.168.1.50")
+                use_roi = st.checkbox("Cắt khung ROI", value=True, key="adm_cam_roi")
+                if st.button("Chụp ảnh kiểm tra (/capture)", key="adm_cam_snap", width="stretch"):
+                    st.session_state.admin_cam_ip = cam_in.strip()
+                    img_bytes, err = fetch_cam_snapshot(st.session_state.admin_cam_ip, use_roi=use_roi)
+                    st.session_state.admin_cam_img = img_bytes
+                    st.session_state.admin_cam_err = err
+
+                if st.session_state.admin_cam_img:
+                    st.image(st.session_state.admin_cam_img, width="stretch")
+                else:
+                    st.markdown(render_camera_svg(locker, show_roi=use_roi), unsafe_allow_html=True)
+                if st.session_state.admin_cam_err:
+                    st.caption(f"Trạng thái Camera: {st.session_state.admin_cam_err}")
+
+        with adm_right:
+            with st.container(border=True):
+                st.markdown('<div class="panel-header"><span class="panel-title">Đăng ký đơn hàng mới</span><span class="panel-meta">Shipper dùng mã này tại Kiosk</span></div>', unsafe_allow_html=True)
+                with st.form("adm_add_order_form", clear_on_submit=True):
+                    oc1, oc2, oc3 = st.columns([1.1, 1.2, 1], gap="small")
+                    with oc1:
+                        new_code = st.text_input("Mã vận đơn", placeholder="VD: SPX999888")
+                    with oc2:
+                        new_name = st.text_input("Tên người nhận", placeholder="VD: Nguyen Van D")
+                    with oc3:
+                        new_phone = st.text_input("Số điện thoại", placeholder="0901234567")
+                    if st.form_submit_button("Thêm đơn hàng (PENDING)", type="primary", width="stretch"):
+                        if new_code.strip() and new_name.strip():
+                            add_order(new_code, new_name, new_phone or "0900000000")
+                            st.success(f"Đã thêm đơn {new_code.strip().upper()} vào danh sách chờ giao.")
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.warning("Vui lòng nhập đủ mã vận đơn và tên người nhận.")
+
+            with st.container(border=True):
+                st.markdown('<div class="panel-header"><span class="panel-title">Danh sách đơn hàng</span><span class="panel-meta">Quản lý trạng thái đơn</span></div>', unsafe_allow_html=True)
+                status_filter = st.selectbox(
+                    "Lọc theo trạng thái đơn",
+                    options=["ALL", "PENDING", "DELIVERED", "CANCELLED"],
+                    format_func=lambda s: {"ALL": "Tất cả đơn", "PENDING": "Chờ giao (PENDING)", "DELIVERED": "Đã giao (DELIVERED)", "CANCELLED": "Đã hủy (CANCELLED)"}.get(s, s),
+                )
+                filtered_orders = _cached_orders(status_filter)
+                if filtered_orders:
+                    st.dataframe(filtered_orders, width="stretch", hide_index=True)
+
+                    codes = [o["tracking_code"] for o in filtered_orders]
+                    ac1, ac2, ac3 = st.columns([1.4, 1, 1], gap="small")
+                    with ac1:
+                        target_code = st.selectbox("Chọn đơn thao tác:", options=codes, label_visibility="collapsed")
+                    with ac2:
+                        if st.button("Đặt về PENDING", key="ord_reopen", width="stretch"):
+                            update_order_status(target_code, "PENDING")
+                            st.cache_data.clear()
+                            st.rerun()
+                    with ac3:
+                        if st.button("Hủy đơn", key="ord_cancel", width="stretch"):
+                            update_order_status(target_code, "CANCELLED")
+                            st.cache_data.clear()
+                            st.rerun()
+                else:
+                    st.caption("Không có đơn hàng nào thuộc trạng thái này.")
+
+                if st.button("Khôi phục 3 đơn mẫu (SPX123456, GHN888999, VNP555666)", key="adm_reset_samples", width="stretch"):
+                    reset_sample_orders()
+                    st.cache_data.clear()
+                    st.rerun()
+
+    # ==========================================================================
+    # TAB 3: THỐNG KÊ & BÁO CÁO ĐỐI SOÁT
+    # ==========================================================================
+    with tab_analytics:
+        all_raw = _cached_events(limit=500)
+        if not all_raw:
+            st.info("Chưa có dữ liệu sự kiện để thống kê. Hãy nạp dữ liệu mẫu hoặc thực hiện giao nhận tại Kiosk.")
+            return
+
+        c1, c2 = st.columns(2, gap="medium")
+        counts = {}
+        raw_type_counts = {k: 0 for k in EVENT_TYPES}
+        daily = {}
+
+        for e in all_raw:
+            etype = e["event_type"]
+            raw_type_counts[etype] = raw_type_counts.get(etype, 0) + 1
+            lbl = EVENT_TYPES.get(etype, {}).get("label", etype)
+            counts[lbl] = counts.get(lbl, 0) + 1
+            day = e["timestamp"].split(" ")[0] if e.get("timestamp") else "N/A"
+            daily[day] = daily.get(day, 0) + 1
+
+        with c1:
+            with st.container(border=True):
+                st.markdown('<div class="panel-title" style="margin-bottom:8px;">Phân bố theo loại sự kiện</div>', unsafe_allow_html=True)
+                df_bar = pd.DataFrame(list(counts.items()), columns=["Loại sự kiện", "Số lượng"]).set_index("Loại sự kiện")
+                st.bar_chart(df_bar, width="stretch")
+
+        with c2:
+            with st.container(border=True):
+                st.markdown('<div class="panel-title" style="margin-bottom:8px;">Tần suất hoạt động theo ngày</div>', unsafe_allow_html=True)
+                df_line = pd.DataFrame(sorted(daily.items()), columns=["Ngày", "Số lượt"]).set_index("Ngày")
+                st.line_chart(df_line, width="stretch")
+
+        with st.container(border=True):
+            st.markdown('<div class="panel-title" style="margin-bottom:8px;">Bảng tổng hợp 8 nhóm sự kiện kiểm toán</div>', unsafe_allow_html=True)
+            summary_rows = [
+                {
+                    "Mã sự kiện": k,
+                    "Tên hiển thị": EVENT_TYPES[k]["label"],
+                    "Số lượng": raw_type_counts.get(k, 0),
+                }
+                for k in EVENT_TYPES
+            ]
+            st.dataframe(summary_rows, width="stretch", hide_index=True)
 
 
 if __name__ == "__main__":
-    render_dashboard()
+    render_dashboard(embedded=False)
