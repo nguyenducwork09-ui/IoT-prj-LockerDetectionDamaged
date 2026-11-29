@@ -19,3 +19,4 @@ bool mqtt_load_config(MqttConfig &cfg);
 void mqtt_save_config(const MqttConfig &cfg);
 void mqtt_clear_config();
 void mqtt_link_request_publish_state();
+void mqtt_link_publish_ota_state(const char *fw_state, const char *target_ver = "", const char *err_msg = "");

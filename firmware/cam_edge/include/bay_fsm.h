@@ -42,6 +42,9 @@ struct FsmSnapshot {
 };
 
 void        bay_fsm_init();
+void        bay_fsm_apply_onboard_led();
+bool        bay_fsm_capture_led_active();
+void        bay_fsm_set_capture_led(bool on);
 FsmSnapshot bay_fsm_get_snapshot();
 const char *bay_fsm_state_name(LockerState s);
 const char *bay_fsm_box_class_name(BoxClass c);

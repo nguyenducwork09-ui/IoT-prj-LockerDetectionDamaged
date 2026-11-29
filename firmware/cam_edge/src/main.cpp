@@ -12,6 +12,7 @@
 #include "espnow_link.h"
 #include "camera.h"
 #include "mqtt_link.h"
+#include "ota.h"
 #include "tinyml.h"
 #include "web_server.h"
 
@@ -25,20 +26,17 @@
 #define LED_RGB_PIN     48
 #define BOOT_BTN_PIN    0
 
-enum class SystemMode : uint8_t {
-  WIFI_CONNECTING,
-  AP_SETUP,
-  STA_READY,
-  CAM_ERROR
-};
-
-static volatile SystemMode s_sys_mode = SystemMode::WIFI_CONNECTING;
 static bool s_sta_configured = false;
 static String s_sta_ssid;
 static String s_sta_pass;
 
 static void set_rgb(uint8_t r, uint8_t g, uint8_t b) {
   neopixelWrite(LED_RGB_PIN, r, g, b);
+}
+
+static void set_ap_led(bool on) {
+  digitalWrite(LED_BUILTIN_PIN, on ? HIGH : LOW);
+  set_rgb(0, 0, on ? 25 : 0);
 }
 
 static void start_ap_setup() {
@@ -49,14 +47,14 @@ static void start_ap_setup() {
     WiFi.disconnect(false);
   }
   WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
   WiFi.softAP("LOCKER_CAM_SETUP", nullptr, ESPNOW_CHANNEL);  // Kênh AP = kênh ESP-NOW khi chưa nối router
-  s_sys_mode = SystemMode::AP_SETUP;
+  set_ap_led(true);
   Serial.printf("[WIFI] AP \"LOCKER_CAM_SETUP\" (no password) -> Open http://%s/wifi\n",
                 WiFi.softAPIP().toString().c_str());
 }
 
 static void connect_wifi_or_ap() {
-  s_sys_mode = SystemMode::WIFI_CONNECTING;
   s_sta_configured = wifi_load_credentials(s_sta_ssid, s_sta_pass);
 
   if (!s_sta_configured) {
@@ -73,6 +71,7 @@ static void connect_wifi_or_ap() {
 
   if (s_sta_configured) {
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
     WiFi.begin(s_sta_ssid.c_str(), s_sta_pass.c_str());
     Serial.printf("[WIFI] Connecting to \"%s\"", s_sta_ssid.c_str());
 
@@ -84,7 +83,7 @@ static void connect_wifi_or_ap() {
     Serial.println();
 
     if (WiFi.status() == WL_CONNECTED) {
-      s_sys_mode = SystemMode::STA_READY;
+      set_ap_led(false);
       Serial.printf("[WIFI] Connected! Open http://%s/\n", WiFi.localIP().toString().c_str());
       return;
     }
@@ -94,43 +93,6 @@ static void connect_wifi_or_ap() {
   }
 
   start_ap_setup();
-}
-
-static void task_led(void *arg) {
-  (void)arg;
-  pinMode(LED_BUILTIN_PIN, OUTPUT);
-  bool blink = false;
-
-  for (;;) {
-    blink = !blink;
-    SystemMode mode = s_sys_mode;
-    if (!camera_is_ready() && mode == SystemMode::STA_READY) {
-      mode = SystemMode::CAM_ERROR;
-    }
-
-    switch (mode) {
-      case SystemMode::WIFI_CONNECTING:
-        digitalWrite(LED_BUILTIN_PIN, blink ? HIGH : LOW);
-        set_rgb(blink ? 25 : 0, blink ? 15 : 0, 0);  // Vàng nhấp nháy
-        vTaskDelay(pdMS_TO_TICKS(200));
-        break;
-      case SystemMode::AP_SETUP:
-        digitalWrite(LED_BUILTIN_PIN, blink ? HIGH : LOW);
-        set_rgb(0, 0, blink ? 30 : 5);               // Xanh dương nhấp nháy
-        vTaskDelay(pdMS_TO_TICKS(500));
-        break;
-      case SystemMode::STA_READY:
-        digitalWrite(LED_BUILTIN_PIN, HIGH);         // LED đơn sáng cố định
-        set_rgb(0, 25, 0);                           // Xanh lá cố định
-        vTaskDelay(pdMS_TO_TICKS(500));
-        break;
-      case SystemMode::CAM_ERROR:
-        digitalWrite(LED_BUILTIN_PIN, blink ? HIGH : LOW);
-        set_rgb(blink ? 35 : 0, 0, 0);               // Đỏ nhấp nháy
-        vTaskDelay(pdMS_TO_TICKS(250));
-        break;
-    }
-  }
 }
 
 static void task_web(void *arg) {
@@ -157,12 +119,12 @@ static void task_net(void *arg) {
           if (WiFi.getMode() == WIFI_AP_STA) {
             WiFi.softAPdisconnect(true);
             WiFi.mode(WIFI_STA);
+            WiFi.setSleep(false);
+            bay_fsm_apply_onboard_led();
             Serial.printf("[WIFI] Router restored! Switched to STA, IP: %s\n",
                           WiFi.localIP().toString().c_str());
           }
-          s_sys_mode = SystemMode::STA_READY;
         } else if (WiFi.getMode() == WIFI_STA) {
-          s_sys_mode = SystemMode::WIFI_CONNECTING;
           Serial.println("[WIFI] Disconnected, reconnecting...");
           WiFi.reconnect();
         } else if (WiFi.getMode() == WIFI_AP_STA && WiFi.softAPgetStationNum() == 0) {
@@ -176,7 +138,7 @@ static void task_net(void *arg) {
         }
       }
     }
-    // TODO: ota_loop()
+    ota_loop();
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
@@ -263,7 +225,7 @@ static void task_button(void *arg) {
       if (pressed_ms >= 3000) {
         Serial.println("[BTN] Da xoa Wi-Fi trong NVS -> khoi dong lai ve AP mode!");
         wifi_clear_credentials();
-        set_rgb(30, 0, 30);  // Tím báo hiệu đã nhận lệnh reset Wi-Fi
+        set_ap_led(true);
         vTaskDelay(pdMS_TO_TICKS(300));
         ESP.restart();
       }
@@ -284,8 +246,8 @@ void setup() {
                 psramFound() ? "OK" : "NOT FOUND",
                 ESP.getFreePsram());
 
-  // Tạo task LED sớm để báo trạng thái ngay cả trong lúc đang kết nối Wi-Fi
-  xTaskCreatePinnedToCore(task_led, "task_led", 2048, nullptr, 1, nullptr, 0);
+  pinMode(LED_BUILTIN_PIN, OUTPUT);
+  set_ap_led(false);
 
   connect_wifi_or_ap();
   espnow_link_init();  // Bật ESP-NOW ngay sau khi Wi-Fi sẵn sàng, không phụ thuộc có nối được router hay không
@@ -293,15 +255,19 @@ void setup() {
     Serial.println("[ML] TinyML lỗi -> /classify trả 503, FSM chỉ nhận kết quả AI qua MQTT/web");
   }
   bay_fsm_init();
+  if (WiFi.getMode() == WIFI_STA && WiFi.status() == WL_CONNECTED) {
+    bay_fsm_apply_onboard_led();
+  }
+  ota_init();
   mqtt_link_init();
   web_server_init();
 
-  xTaskCreatePinnedToCore(task_web,    "task_web",    8192, nullptr, 2, nullptr, 0);
-  xTaskCreatePinnedToCore(task_net,    "task_net",    6144, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(task_web,    "task_web",    16384, nullptr, 2, nullptr, 1);
+  xTaskCreatePinnedToCore(task_net,    "task_net",    8192, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(task_button, "task_button", 2048, nullptr, 1, nullptr, 0);
-  xTaskCreatePinnedToCore(task_fsm_ai, "task_fsm_ai", 8192, nullptr, 2, nullptr, 1);
+  xTaskCreatePinnedToCore(task_fsm_ai, "task_fsm_ai", 16384, nullptr, 2, nullptr, 1);
 
-  Serial.println("[RTOS] Tasks started (Core 0: Web/Net, Core 1: FSM/AI)");
+  Serial.println("[RTOS] Tasks started (Core 0: Net/Btn, Core 1: Web/FSM/AI)");
 }
 
 void loop() {

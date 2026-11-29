@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +82,7 @@ class LockerGatewayBridge:
             access_token=self.coreiot_token,
             offline_buffer=self.buffer,
             on_rpc=self._on_coreiot_rpc,
+            on_attributes=self._on_coreiot_attributes,
         )
 
         self.local = mqtt.Client(
@@ -145,6 +149,7 @@ class LockerGatewayBridge:
             "local/locker_cam/event",
             "local/locker_cam/lwt",
             "local/locker_cam/rpc_resp",
+            "local/locker_cam/ota",
         ):
             client.subscribe(topic, qos=1)
 
@@ -201,6 +206,8 @@ class LockerGatewayBridge:
             self.coreiot.send_telemetry(DEV_LOCKER, data)
         elif topic == "local/locker_cam/rpc_resp":
             self._handle_cam_rpc_resp(data)
+        elif topic == "local/locker_cam/ota":
+            self._handle_cam_ota(data)
 
     def _handle_node_sensor(self, data: dict[str, Any]) -> None:
         locker = data.get("Locker")
@@ -265,7 +272,9 @@ class LockerGatewayBridge:
                 "espnow_tx_fail": tx_fail,
                 "espnow_retries": retries,
                 "espnow_loss_pct": loss_pct,
+                "espnow_rtt_ms": round(float(data.get("espnow_rtt_ms", 0.0)), 2),
                 "fw_version": str(data.get("fw_version", "")),
+                "fw_state": str(data.get("fw_state", "IDLE")),
                 "ip": str(data.get("ip", "")),
             },
         )
@@ -295,14 +304,96 @@ class LockerGatewayBridge:
                 self._state["height_cm"] = float(data["height_cm"])
 
             locker_payload = dict(self._state)
+            locker_payload["height_mm"] = int(round(self._state["height_cm"] * 10))
 
         self.coreiot.send_telemetry(DEV_LOCKER, locker_payload)
+
+    def _handle_cam_ota(self, data: dict[str, Any]) -> None:
+        tel: dict[str, Any] = {
+            "fw_state": str(data.get("fw_state", "")),
+            "fw_version": str(data.get("fw_version", "")),
+        }
+        if data.get("fw_error"):
+            tel["fw_error"] = str(data["fw_error"])
+        self.coreiot.send_telemetry(DEV_CAM, tel)
+        self.coreiot.send_attributes(DEV_CAM, tel)
 
     def _handle_cam_rpc_resp(self, data: dict[str, Any]) -> None:
         req_id = int(data.get("id", 0))
         with self._lock:
             device = self._pending_rpc.pop(req_id, DEV_LOCKER)
         self.coreiot.send_rpc_response(device, req_id, data)
+
+    def _resolve_ota_lan_host(self) -> str:
+        override = os.getenv("OTA_PUBLIC_HOST", "").strip()
+        if override:
+            return override
+        if self.local_host not in ("", "127.0.0.1", "0.0.0.0", "localhost"):
+            return self.local_host
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((self.coreiot_host or "8.8.8.8", 80))
+                return str(sock.getsockname()[0])
+        except OSError:
+            return "127.0.0.1"
+
+    def _on_coreiot_attributes(self, device: str, attrs: dict[str, Any]) -> None:
+        if device != DEV_CAM:
+            return
+        if "fw_title" in attrs and "fw_version" in attrs:
+            threading.Thread(
+                target=self._download_and_push_cam_ota,
+                args=(dict(attrs),),
+                name="cam_ota_fetch",
+                daemon=True,
+            ).start()
+
+    def _download_and_push_cam_ota(self, attrs: dict[str, Any]) -> None:
+        fw_title = str(attrs.get("fw_title", "")).strip()
+        fw_version = str(attrs.get("fw_version", "")).strip()
+        if not fw_title or not fw_version or not self.coreiot.enabled:
+            return
+
+        checksum = str(attrs.get("fw_checksum", "")).strip()
+        checksum_alg = str(attrs.get("fw_checksum_algorithm", "")).strip()
+
+        scheme = "https" if self.coreiot_port == 8883 else "http"
+        port_part = "" if self.coreiot_port in (1883, 8883) else f":{self.coreiot_port}"
+        query = urllib.parse.urlencode({"title": fw_title, "version": fw_version})
+        dl_url = f"{scheme}://{self.coreiot_host}{port_part}/api/v1/{self.coreiot_token}/firmware?{query}"
+
+        safe_ver = "".join(c if c.isalnum() or c in "._-" else "_" for c in fw_version)
+        filename = f"cam_{safe_ver}.bin"
+        bin_dir = Path(self.ota_bin_dir).resolve()
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = bin_dir / filename
+
+        self.coreiot.send_telemetry(DEV_CAM, {"fw_state": "DOWNLOADING"})
+        print(f"[OTA-CAM] Tải firmware từ CoreIOT: title={fw_title} ver={fw_version} ...")
+        try:
+            with urllib.request.urlopen(dl_url, timeout=30) as resp:
+                data = resp.read()
+            dest_path.write_bytes(data)
+        except Exception as exc:
+            err_msg = f"coreiot download failed: {exc}"
+            print(f"[OTA-CAM] {err_msg}")
+            self.coreiot.send_telemetry(DEV_CAM, {"fw_state": "FAILED", "fw_error": err_msg})
+            return
+
+        lan_ip = self._resolve_ota_lan_host()
+        local_url = f"http://{lan_ip}:{self.ota_port}/{filename}"
+        print(f"[OTA-CAM] Đã lưu {len(data)} bytes -> đẩy lệnh otaUpgrade tới CAM ({local_url})")
+        cmd_payload = json.dumps({
+            "method": "otaUpgrade",
+            "params": {
+                "url": local_url,
+                "version": fw_version,
+                "checksum": checksum,
+                "checksum_alg": checksum_alg,
+            },
+            "id": int(time.time()),
+        })
+        self.local.publish("local/locker_cam/cmd", cmd_payload, qos=1)
 
     # --- CoreIOT RPC -> LAN MQTT ---
     def _on_coreiot_rpc(
@@ -317,14 +408,17 @@ class LockerGatewayBridge:
         if device in (DEV_LOCKER, DEV_CAM) and method in (
             "reserveLocker",
             "unlockLocker",
+            "unlockBay",
             "resetLocker",
             "aiResult",
             "capture",
+            "otaUpgrade",
             "reboot",
         ):
+            mapped_method = "unlockLocker" if method == "unlockBay" else method
             with self._lock:
                 self._pending_rpc[req_id] = device
-            cmd_payload = json.dumps({"method": method, "params": params, "id": req_id})
+            cmd_payload = json.dumps({"method": mapped_method, "params": params, "id": req_id})
             self.local.publish("local/locker_cam/cmd", cmd_payload, qos=1)
             return
 

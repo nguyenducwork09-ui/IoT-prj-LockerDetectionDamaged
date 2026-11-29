@@ -12,6 +12,7 @@ import paho.mqtt.client as mqtt
 from offline_buffer import OfflineBuffer
 
 RpcHandler = Callable[[str, int, str, dict[str, Any]], None]
+AttrHandler = Callable[[str, dict[str, Any]], None]
 
 
 class CoreIOTClient:
@@ -22,12 +23,14 @@ class CoreIOTClient:
         access_token: str,
         offline_buffer: OfflineBuffer,
         on_rpc: RpcHandler | None = None,
+        on_attributes: AttrHandler | None = None,
     ) -> None:
         self.host = host.strip()
         self.port = int(port)
         self.access_token = access_token.strip()
         self.buffer = offline_buffer
         self.on_rpc = on_rpc
+        self.on_attributes = on_attributes
 
         self.enabled = bool(self.access_token) and not self.access_token.startswith("YOUR_")
         self._connected = False
@@ -146,6 +149,7 @@ class CoreIOTClient:
         self._connected = True
         print(f"[COREIOT] Đã kết nối tới {self.host}:{self.port}")
         client.subscribe("v1/gateway/rpc", qos=1)
+        client.subscribe("v1/gateway/attributes", qos=1)
 
         with self._lock:
             devices = list(self._devices)
@@ -171,6 +175,17 @@ class CoreIOTClient:
         userdata: Any,
         msg: mqtt.MQTTMessage,
     ) -> None:
+        if msg.topic == "v1/gateway/attributes" and self.on_attributes:
+            try:
+                doc = json.loads(msg.payload.decode("utf-8"))
+                device = str(doc.get("device", ""))
+                data = doc.get("data", {}) or {}
+                if device and isinstance(data, dict):
+                    self.on_attributes(device, data)
+            except Exception as exc:
+                print(f"[COREIOT] Lỗi parse Shared Attributes: {exc}")
+            return
+
         if msg.topic != "v1/gateway/rpc" or not self.on_rpc:
             return
         try:

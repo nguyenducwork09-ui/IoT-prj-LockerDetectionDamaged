@@ -8,11 +8,13 @@
 #include "protocol.h"
 
 struct EspNowStats {
-  uint32_t rx_ok;     // gói hợp lệ nhận được
-  uint32_t rx_bad;    // gói sai phiên bản / sai độ dài / sai CRC
-  uint32_t tx_ok;     // lệnh được node ACK
-  uint32_t tx_fail;   // lệnh gửi 1 + 3 lần vẫn không có ACK
-  uint32_t retries;   // tổng số lần gửi lại
+  uint32_t rx_ok;        // gói hợp lệ nhận được
+  uint32_t rx_bad;       // gói sai phiên bản / sai độ dài / sai CRC
+  uint32_t tx_ok;        // lệnh được node ACK
+  uint32_t tx_fail;      // lệnh gửi 1 + 3 lần vẫn không có ACK
+  uint32_t retries;      // tổng số lần gửi lại
+  uint32_t last_rtt_us;  // RTT gần nhất (µs)
+  uint32_t avg_rtt_us;   // RTT trung bình trượt EMA (µs)
 };
 
 // Gọi sau khi Wi-Fi đã được bật (STA hoặc AP). Tạo queue + task gửi.

@@ -8,7 +8,9 @@
 #include <freertos/semphr.h>
 
 static const char *NVS_FSM_NS = "locker_fsm";
-static constexpr uint32_t DEPOSIT_TIMEOUT_MS = 60000;
+static constexpr uint8_t  CAM_LED_BUILTIN_PIN  = 2;
+static constexpr uint8_t  CAM_LED_RGB_PIN      = 48;
+static constexpr uint32_t DEPOSIT_TIMEOUT_MS   = 60000;
 static constexpr float    AI_CONF_THRESHOLD  = 0.70f;
 // VERIFYING (req Mục 4.2–4.3): khóa tủ khi hộp lành (conf ≥ 0.7) VÀ QR hợp lệ
 static constexpr uint32_t QR_WAIT_MS           = 6000;   // Gateway đọc QR tối đa 5 s (+1 s mạng)
@@ -47,8 +49,20 @@ static void save_state_nvs() {
   prefs.end();
 }
 
-// Phát lệnh chấp hành (chốt, LED, còi) sang YoloUNO qua ESP-NOW theo bảng Mục 4.2 đặc tả
+// Điều khiển LED onboard trên ESP32-S3-CAM: chỉ bật sáng trắng khi OPEN_DEPOSIT / VERIFYING (lúc đặt hàng & chụp ảnh)
+static void apply_onboard_led(LockerState st) {
+  if (st == LockerState::OPEN_DEPOSIT || st == LockerState::VERIFYING) {
+    digitalWrite(CAM_LED_BUILTIN_PIN, HIGH);
+    neopixelWrite(CAM_LED_RGB_PIN, 255, 255, 255);  // Trắng sáng cân bằng (chụp tối rõ, chụp sáng ít lóa)
+  } else {
+    digitalWrite(CAM_LED_BUILTIN_PIN, LOW);
+    neopixelWrite(CAM_LED_RGB_PIN, 0, 0, 0);        // Tắt hoàn toàn ở các trạng thái còn lại
+  }
+}
+
+// Phát lệnh chấp hành (chốt, LED, còi) cho LED onboard CAM & YoloUNO qua ESP-NOW
 static void apply_state_actuators(LockerState st) {
+  apply_onboard_led(st);
   switch (st) {
     case LockerState::EMPTY:
       espnow_link_latch(false);         // Khóa
@@ -187,6 +201,33 @@ void bay_fsm_init() {
                 bay_fsm_state_name(s_snap.state),
                 s_snap.fragile ? 1 : 0,
                 s_snap.damaged_warning ? 1 : 0);
+}
+
+void bay_fsm_apply_onboard_led() {
+  LockerState st = s_snap.state;
+  if (s_fsm_mutex && xSemaphoreTake(s_fsm_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+    st = s_snap.state;
+    xSemaphoreGive(s_fsm_mutex);
+  }
+  apply_onboard_led(st);
+}
+
+bool bay_fsm_capture_led_active() {
+  LockerState st = s_snap.state;
+  if (s_fsm_mutex && xSemaphoreTake(s_fsm_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+    st = s_snap.state;
+    xSemaphoreGive(s_fsm_mutex);
+  }
+  return st == LockerState::OPEN_DEPOSIT || st == LockerState::VERIFYING;
+}
+
+void bay_fsm_set_capture_led(bool on) {
+  if (on) {
+    digitalWrite(CAM_LED_BUILTIN_PIN, HIGH);
+    neopixelWrite(CAM_LED_RGB_PIN, 255, 255, 255);
+  } else {
+    bay_fsm_apply_onboard_led();
+  }
 }
 
 FsmSnapshot bay_fsm_get_snapshot() {

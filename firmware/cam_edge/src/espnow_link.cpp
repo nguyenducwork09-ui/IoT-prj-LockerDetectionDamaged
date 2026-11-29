@@ -183,6 +183,7 @@ static bool deliver_cmd(const TxReq &req) {
   for (uint8_t attempt = 0; attempt <= MAX_RETRIES; ++attempt) {
     if (attempt > 0) s_stats.retries++;
     while (xSemaphoreTake(s_ack_sem, 0) == pdTRUE) {}  // Xóa tín hiệu ACK cũ còn sót
+    const uint32_t t0_us = micros();
     send_raw(&cmd, sizeof(cmd));
 
     const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(ACK_TIMEOUT_MS);
@@ -190,6 +191,9 @@ static bool deliver_cmd(const TxReq &req) {
       const TickType_t now = xTaskGetTickCount();
       if (static_cast<int32_t>(deadline - now) <= 0) break;
       if (xSemaphoreTake(s_ack_sem, deadline - now) == pdTRUE && s_acked_seq == cmd.seq) {
+        const uint32_t rtt = micros() - t0_us;
+        s_stats.last_rtt_us = rtt;
+        s_stats.avg_rtt_us = (s_stats.avg_rtt_us == 0) ? rtt : ((s_stats.avg_rtt_us * 3 + rtt) / 4);
         s_stats.tx_ok++;
         return true;
       }

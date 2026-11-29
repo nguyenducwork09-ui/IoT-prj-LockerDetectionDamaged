@@ -4,6 +4,7 @@
 #include "espnow_link.h"
 #include "camera.h"
 #include "mqtt_link.h"
+#include "ota.h"
 #include "tinyml.h"
 
 #include <Arduino.h>
@@ -357,6 +358,24 @@ static void handle_status() {
   s_server.send(200, "application/json", out);
 }
 
+static void send_all(WiFiClient &client, const uint8_t *buf, size_t len) {
+  size_t sent = 0;
+  uint32_t last_progress_ms = millis();
+  while (sent < len && client.connected()) {
+    size_t chunk = len - sent;
+    if (chunk > 1360) chunk = 1360;
+    size_t n = client.write(buf + sent, chunk);
+    if (n > 0) {
+      sent += n;
+      last_progress_ms = millis();
+      if (sent < len) vTaskDelay(pdMS_TO_TICKS(5));
+    } else {
+      if (millis() - last_progress_ms > 3000) break;
+      vTaskDelay(1);
+    }
+  }
+}
+
 static void handle_capture() {
   if (!camera_is_ready()) {
     s_server.send(503, "text/plain", "Camera not ready");
@@ -375,7 +394,7 @@ static void handle_capture() {
   s_server.setContentLength(jpg_len);
   s_server.send(200, "image/jpeg", "");
   WiFiClient client = s_server.client();
-  client.write(jpg_buf, jpg_len);
+  send_all(client, jpg_buf, jpg_len);
   free(jpg_buf);
 }
 
@@ -480,6 +499,8 @@ static void handle_espnow_get() {
   s["tx_ok"] = ss.tx_ok;
   s["tx_fail"] = ss.tx_fail;
   s["retries"] = ss.retries;
+  s["rtt_ms"] = ss.last_rtt_us / 1000.0f;
+  s["avg_rtt_ms"] = ss.avg_rtt_us / 1000.0f;
 
   String out;
   serializeJson(doc, out);
@@ -617,7 +638,8 @@ static void handle_crop() {
   s_server.sendHeader("Cache-Control", "no-store");
   s_server.setContentLength(len);
   s_server.send(200, "image/jpeg", "");
-  s_server.client().write(jpg, len);
+  WiFiClient client = s_server.client();
+  send_all(client, jpg, len);
   free(jpg);
 }
 
@@ -653,6 +675,7 @@ void web_server_init() {
   s_server.on("/mqtt", HTTP_GET, handle_mqtt_get);
   s_server.on("/mqtt/config", HTTP_GET, handle_mqtt_info);
   s_server.on("/mqtt", HTTP_POST, handle_mqtt_post);
+  ota_register_web_routes(s_server);
   s_server.begin();
   Serial.println("[HTTP] Webserver started on port 80");
 }

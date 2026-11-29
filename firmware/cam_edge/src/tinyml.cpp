@@ -10,11 +10,12 @@
 //   - Dataset cắt hộp bằng grabcut (OpenCV) – ESP32 cắt bằng trừ nền / cả ROI, ảnh vào CNN sẽ hơi khác lúc train.
 #include "tinyml.h"
 
-#include <Preferences.h>
+#include <LittleFS.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
+#include "bay_fsm.h"
 #include "camera.h"
 #include "cnn_infer.h"
 #include "img2feat.h"
@@ -23,7 +24,9 @@
 static_assert(CNN_MODEL_N_OUTPUT == TINYML_N_CLASSES, "model phải có 3 lớp EMPTY/BOX_OK/BOX_DAMAGED");
 static_assert(CNN_MODEL_INPUT_CHANNELS == 1, "model phải nhận ảnh xám");
 
-static const char *NVS_NS = "tinyml";
+static const char *BG_FILE_PATH = "/tinyml_bg.bin";
+static constexpr uint32_t BG_FILE_MAGIC = 0x42473031u;
+static bool s_fs_ready = false;
 
 static i2f_ctx_t *s_ctx = nullptr;             // ~77 KB, cấp trong PSRAM
 static uint8_t s_crop[CNN_MODEL_INPUT_SIZE * CNN_MODEL_INPUT_SIZE];
@@ -66,50 +69,114 @@ static bool reinit_ctx(bool with_background) {
   return i2f_init(s_ctx, &cfg) == I2F_OK;
 }
 
-// ───────────────────────────────────────────────────────────────── ảnh nền (NVS, ≤ 19 KB)
+// ───────────────────────────────────────────────────────────────── ảnh nền (LittleFS, ≤ 19 KB)
+struct BgFileHeader {
+  uint32_t magic;
+  int32_t  roi_x;
+  int32_t  roi_y;
+  int32_t  roi_w;
+  int32_t  roi_h;
+  int32_t  bg_w;
+  int32_t  bg_h;
+};
+
+static bool ensure_fs() {
+  if (!s_fs_ready) {
+    s_fs_ready = LittleFS.begin(true);
+    if (!s_fs_ready) {
+      Serial.println("[ML] Không mount được LittleFS");
+    }
+  }
+  return s_fs_ready;
+}
+
 static bool load_background() {
-  Preferences p;
-  if (!p.begin(NVS_NS, true)) return false;
+  if (!ensure_fs() || !LittleFS.exists(BG_FILE_PATH)) return false;
+  File f = LittleFS.open(BG_FILE_PATH, "r");
+  if (!f) return false;
+
+  BgFileHeader hdr;
+  if (f.read(reinterpret_cast<uint8_t *>(&hdr), sizeof(hdr)) != sizeof(hdr) ||
+      hdr.magic != BG_FILE_MAGIC ||
+      hdr.bg_w <= 0 || hdr.bg_h <= 0 ||
+      hdr.bg_w * hdr.bg_h > I2F_WORK_N) {
+    f.close();
+    return false;
+  }
+
   RoiRect cur;
   camera_get_roi(&cur);
-  const int32_t w = p.getInt("bg_w", 0), h = p.getInt("bg_h", 0);
-  const bool same_roi = p.getInt("roi_x", -1) == cur.x && p.getInt("roi_y", -1) == cur.y &&
-                        p.getInt("roi_w", -1) == cur.w && p.getInt("roi_h", -1) == cur.h;
-  bool ok = false;
-  const size_t n = (size_t)w * h * 3;
-  if (w > 0 && h > 0 && w * h <= I2F_WORK_N && same_roi && p.getBytesLength("bg") == n) {
-    uint8_t *buf = (uint8_t *)malloc(n);
-    ok = buf && p.getBytes("bg", buf, n) == n && reinit_ctx(true) &&
-         i2f_load_background(s_ctx, buf, w, h) == I2F_OK;
-    free(buf);
-  } else if (w > 0) {
+  const bool same_roi = hdr.roi_x == cur.x && hdr.roi_y == cur.y &&
+                        hdr.roi_w == cur.w && hdr.roi_h == cur.h;
+  if (!same_roi) {
+    f.close();
     Serial.println("[ML] Ảnh nền đã lưu không khớp ROI hiện tại -> cần /calib lại");
+    return false;
   }
-  p.end();
+
+  const size_t n = static_cast<size_t>(hdr.bg_w) * hdr.bg_h * 3;
+  uint8_t *buf = static_cast<uint8_t *>(malloc(n));
+  bool ok = buf && f.read(buf, n) == n && reinit_ctx(true) &&
+            i2f_load_background(s_ctx, buf, hdr.bg_w, hdr.bg_h) == I2F_OK;
+  free(buf);
+  f.close();
   return ok;
 }
 
-static void save_background() {
-  const uint8_t *bg;
-  int32_t w, h;
-  if (i2f_get_background(s_ctx, &bg, &w, &h) != I2F_OK) return;
+static bool save_background() {
+  const uint8_t *bg = nullptr;
+  int32_t w = 0, h = 0;
+  if (i2f_get_background(s_ctx, &bg, &w, &h) != I2F_OK || !ensure_fs()) return false;
+
   RoiRect r;
   camera_get_roi(&r);
-  Preferences p;
-  if (!p.begin(NVS_NS, false)) return;
-  p.putBytes("bg", bg, (size_t)w * h * 3);
-  p.putInt("bg_w", w);
-  p.putInt("bg_h", h);
-  p.putInt("roi_x", r.x); p.putInt("roi_y", r.y); p.putInt("roi_w", r.w); p.putInt("roi_h", r.h);
-  p.end();
+  File f = LittleFS.open(BG_FILE_PATH, "w");
+  if (!f) return false;
+
+  BgFileHeader hdr = {BG_FILE_MAGIC, r.x, r.y, r.w, r.h, w, h};
+  bool ok = f.write(reinterpret_cast<const uint8_t *>(&hdr), sizeof(hdr)) == sizeof(hdr);
+
+  const size_t n = static_cast<size_t>(w) * h * 3;
+  uint8_t chunk[512];
+  size_t off = 0;
+  while (ok && off < n) {
+    const size_t todo = (n - off > sizeof(chunk)) ? sizeof(chunk) : (n - off);
+    memcpy(chunk, bg + off, todo);
+    if (f.write(chunk, todo) != todo) ok = false;
+    off += todo;
+  }
+  f.close();
+  if (ok) {
+    Serial.printf("[ML] Đã lưu ảnh nền vào LittleFS (%u bytes)\n", static_cast<unsigned>(sizeof(hdr) + n));
+  }
+  return ok;
 }
+
+struct CaptureLedGuard {
+  bool toggled = false;
+  CaptureLedGuard() {
+    if (!bay_fsm_capture_led_active()) {
+      bay_fsm_set_capture_led(true);
+      vTaskDelay(pdMS_TO_TICKS(500));  // chờ OV3660 cân bằng phơi sáng dưới LED trắng
+      toggled = true;
+    }
+  }
+  ~CaptureLedGuard() {
+    if (toggled) bay_fsm_set_capture_led(false);
+  }
+};
 
 bool tinyml_calibrate_background() {
   if (!s_ctx) return false;
   Guard g;
   uint8_t *px = nullptr;
   int w, h;
-  if (!camera_capture_bgr888(&px, &w, &h)) return false;
+  bool ok_cap = false;
+  {
+    CaptureLedGuard led;
+    ok_cap = camera_capture_bgr888(&px, &w, &h);
+  }
+  if (!ok_cap) return false;
   i2f_frame_t fr = {px, w, h, 0, I2F_PIX_BGR888};
   bool ok = reinit_ctx(true) && i2f_set_background(s_ctx, &fr) == I2F_OK;
   free(px);
@@ -117,7 +184,9 @@ bool tinyml_calibrate_background() {
     reinit_ctx(false);
     return false;
   }
-  save_background();
+  if (!save_background()) {
+    Serial.println("[ML] Cảnh báo: không lưu được ảnh nền vào LittleFS");
+  }
   Serial.println("[ML] Đã hiệu chuẩn ảnh nền ngăn trống");
   return true;
 }
@@ -125,10 +194,8 @@ bool tinyml_calibrate_background() {
 void tinyml_clear_background() {
   if (!s_ctx) return;
   Guard g;
-  Preferences p;
-  if (p.begin(NVS_NS, false)) {
-    p.clear();
-    p.end();
+  if (ensure_fs() && LittleFS.exists(BG_FILE_PATH)) {
+    LittleFS.remove(BG_FILE_PATH);
   }
   reinit_ctx(false);
 }
@@ -185,7 +252,12 @@ bool tinyml_classify(TinymlResult *r) {
   uint32_t t0 = millis();
   uint8_t *px = nullptr;
   int w, h;
-  if (!camera_capture_bgr888(&px, &w, &h)) return false;
+  bool ok_cap = false;
+  {
+    CaptureLedGuard led;
+    ok_cap = camera_capture_bgr888(&px, &w, &h);
+  }
+  if (!ok_cap) return false;
   uint32_t t1 = millis();
 
   i2f_frame_t fr = {px, w, h, 0, I2F_PIX_BGR888};

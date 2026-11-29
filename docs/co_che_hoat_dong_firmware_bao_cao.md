@@ -96,20 +96,26 @@ Trên chip **ESP32-S3**, tầng dưới cùng luôn chạy hệ điều hành th
 
 ## 2. Kiến trúc Đa nhiệm FreeRTOS 2 nhân trên `LOCKER_CAM` (ESP32-S3-CAM)
 
-Khác với YoloUNO (giữ nguyên `loopTask` chạy vòng lặp Tasmota), mạch `ESP32-S3-CAM` chỉ dùng `setup()` trong `loopTask` để khởi tạo tuần tự phần cứng (Wi-Fi, ESP-NOW, Camera, FSM, WebServer), sau đó tạo **6 Task FreeRTOS riêng biệt** chạy song song trên 2 nhân CPU rồi gọi `vTaskDelete(nullptr)` trong `loop()` để **hủy luôn `loopTask` mặc định** (giải phóng RAM cho hệ thống). Bên trong mỗi task riêng, các lệnh chạy tuần tự trong vòng `for (;;)` của chính task đó:
+Khác với YoloUNO (giữ nguyên `loopTask` chạy vòng lặp Tasmota), mạch `ESP32-S3-CAM` chỉ dùng `setup()` trong `loopTask` để khởi tạo tuần tự phần cứng (Wi-Fi, ESP-NOW, Camera, TinyML, FSM, OTA, MQTT, WebServer), sau đó tạo **5 Task FreeRTOS riêng biệt** chạy song song trên 2 nhân CPU rồi gọi `vTaskDelete(nullptr)` trong `loop()` để **hủy luôn `loopTask` mặc định** (giải phóng RAM cho hệ thống). Bên trong mỗi task riêng, các lệnh chạy tuần tự trong vòng `for (;;)` của chính task đó:
 
-| Nhân CPU | Tên Task | Nhiệm vụ chính |
-| :---: | :--- | :--- |
-| **Core 0** *(Hệ thống ESP-IDF)* | `Task Wi-Fi` *(ngầm)* | Quản lý radio 2.4 GHz, bắt gói ESP-NOW gọi `on_recv()` đẩy vào `s_rx_queue` hoặc mở khóa `s_ack_sem`. |
-| **Core 0** *(Mạng & Giao thức)* | `task_web` | Xử lý HTTP WebServer (`/`, `/status`, `/capture`, `/roi`, `/dataset`, `/wifi`, `/espnow`). |
-| **Core 0** | `task_espnow_tx` | Lấy lệnh từ hàng đợi gửi sang YoloUNO, chờ `MSG_ACK` 50 ms, gửi lại tối đa 3 lần, phát `HEARTBEAT` 2 giây/lần. |
-| **Core 0** | `task_net` | Giám sát kết nối Wi-Fi STA (tự kết nối lại khi rớt mạng), chạy MQTT LAN & OTA. |
-| **Core 0** | `task_led` & `task_button` | Hiển thị trạng thái qua 2 LED onboard (`GPIO 2`, `GPIO 48`) và đọc nút `BOOT` (`GPIO 0`, giữ 3 giây để xóa Wi-Fi về AP mode). |
-| **Core 1** *(Ứng dụng & AI)* | `task_fsm_ai` | Nhận gói `node_pkt_t` từ `espnow_link_rx_queue()`, cập nhật máy trạng thái tủ (`bay_fsm`) và chạy suy luận TinyML (`tinyml.cpp`). |
+| Nhân CPU | Tên Task | Stack | Nhiệm vụ chính |
+| :---: | :--- | :---: | :--- |
+| **Core 0** *(Hệ thống ESP-IDF)* | `Task Wi-Fi` *(ngầm)* | Hệ thống | Quản lý radio 2.4 GHz, bắt gói ESP-NOW gọi `on_recv()` đẩy vào `s_rx_queue` hoặc mở khóa `s_ack_sem`. |
+| **Core 0** | `task_espnow_tx` | `4096 B` | Lấy lệnh từ `s_tx_queue` gửi sang YoloUNO, chờ `MSG_ACK` 50 ms, gửi lại tối đa 3 lần, phát `HEARTBEAT` 2 giây/lần. |
+| **Core 0** | `task_net` | `8192 B` | Giám sát Wi-Fi STA (tự kết nối lại khi rớt mạng), tắt Modem Sleep (`WiFi.setSleep(false)`), chạy MQTT LAN và luồng tải OTA (`ota_loop()`). |
+| **Core 0** | `task_button` | `2048 B` | Đọc nút `BOOT` (`GPIO 0`), giữ ≥ 3 giây để xóa thông tin Wi-Fi trong NVS và khởi động lại về AP mode. |
+| **Core 1** *(Ứng dụng, Web & AI)* | `task_web` | `16384 B` | Xử lý HTTP WebServer (`/`, `/status`, `/capture`, `/roi`, `/classify`, `/crop`, `/calib`, `/model`, `/wifi`, `/mqtt`, `/espnow`, `/update`, ...). |
+| **Core 1** | `task_fsm_ai` | `16384 B` | Nhận gói `node_pkt_t` từ `espnow_link_rx_queue()`, cập nhật máy trạng thái tủ (`bay_fsm`) và chạy suy luận TinyML (`tinyml.cpp`). |
+
+> **Lý do tối ưu nhân & tài nguyên (`Core 1`, Stack `16 KB`, tắt `Wi-Fi Sleep`):**
+> * Trước đây bỏ `task_led` — LED onboard (`GPIO 2` & RGB `GPIO 48`) được điều khiển trực tiếp theo sự kiện trong `bay_fsm.cpp` (chỉ bật trắng `(255, 255, 255)` khi `OPEN_DEPOSIT`/`VERIFYING` hoặc xanh dương khi AP mode) và `CaptureLedGuard` (tự bật tạm `500 ms` khi chạy `POST /calib` hoặc `GET /classify` thủ công).
+> * Suy luận CNN (`cnn_predict()`) trên `96×96` mất **~6,2 giây**. Nếu để `task_web` chạy `GET /classify` trên **Core 0** (nơi đặt tác vụ mạng và `IDLE0`), CPU bị chiếm quá ngưỡng **5 giây** sẽ kích hoạt **Task Watchdog Reset** làm sập mạch; đồng thời stack `8 KB` không đủ cho ngăn xếp TensorFlow Lite Micro. Đưa `task_web` sang **Core 1** và cấp stack **`16384 B`** cho cả `task_web` lẫn `task_fsm_ai` giúp suy luận ổn định không bao giờ reset.
+> * Thêm **`WiFi.setSleep(false)`** trên `task_net` tắt chế độ ngủ tiết kiệm điện của Wi-Fi STA, rút thời gian phản hồi `GET /capture` từ > 4 giây xuống còn **~0,25 giây**.
 
 * **Đồng bộ tài nguyên dùng chung bằng Mutex:**
-  * `s_cam_mutex` (trong `camera.cpp`): khóa bảo vệ phần cứng OV3660 và vùng ROI khi `task_web` và `task_fsm_ai` cùng yêu cầu chụp ảnh hoặc đọc/lưu NVS.
-  * `s_fsm_mutex` (trong `bay_fsm.cpp`): khóa bảo vệ trạng thái tủ (`FsmSnapshot`) khi nhiều task cùng truy cập.
+  * `s_cam_mutex` (`camera.cpp`): bảo vệ phần cứng OV3660 và vùng ROI khi `task_web` và `task_fsm_ai` cùng chụp ảnh hoặc đọc/lưu NVS.
+  * `s_lock` (`tinyml.cpp`): bảo vệ ngữ cảnh `i2f_ctx_t`, bộ đệm `s_crop` và thao tác hiệu chuẩn/suy luận giữa `task_web` (`GET /classify`, `POST /calib`) và `task_fsm_ai`.
+  * `s_fsm_mutex` (`bay_fsm.cpp`): bảo vệ trạng thái tủ (`FsmSnapshot`) khi nhiều task cùng truy cập.
 
 ---
 
@@ -218,3 +224,70 @@ Hệ thống được thiết kế để **tự động phục hồi hoàn toàn
 | **28BYJ-48 + ULN2003** | `+` / `-`<br>`IN1, IN2, IN3, IN4` | **`5V`** / **`GND`**<br>**`A0, A1, D3, A3`** (`GPIO 1, 2, 6, 4`) | Dùng **`D3` (`GPIO 6`)** cho `IN3` thay vì `A2` (`GPIO 3`) để tránh xung đột chân strapping khi khởi động. |
 | **8 LED WS2812B** | `5V` / `GND` / `DIN` | **`5V`** / **`GND`** / **`D8` (`GPIO 17`)** | Nối đúng chiều mũi tên vào chân `DIN`, giới hạn độ sáng `Dimmer <= 30%`. |
 | **Buzzer 5V** | Qua `2SC1815` + `1 kΩ` | **`D9` (`GPIO 18`)** | `D9` → trở `1 kΩ` → cực `B`; cực `E` → `GND`; cực `C` → âm Buzzer; dương Buzzer → `5V`. |
+
+---
+
+## 7. Tổ chức Bộ nhớ Flash (16 MB), RAM/PSRAM và Lưu trữ trên `ESP32-S3-CAM`
+
+### 7.1. Bảng phân vùng Flash 16 MB (`default_16MB.csv`)
+Bảng phân vùng không cố định cứng trong silicon của ESP32-S3, mà được quy định bởi tệp cấu hình `board_build.partitions = default_16MB.csv` trong `firmware/cam_edge/platformio.ini` (tổng 16 MB QIO Flash + 8 MB OPI PSRAM) và được `esptool` ghi vào đầu Flash ở địa chỉ `0x8000`:
+
+| Phân vùng | Địa chỉ đầu | Kích thước | Vai trò & Dữ liệu lưu trữ |
+| :--- | :--- | :---: | :--- |
+| *(Hệ thống)* | `0x0000` | `36 KB` | Bootloader (`0x0000`) và Bảng phân vùng Partition Table (`0x8000`). |
+| **`nvs`** | `0x9000` | `20 KB` | Lưu cấu hình key-value bền vững qua `Preferences` (khả dụng thực tế ~15–16 KB do giữ 1 page 4 KB để chống mòn Flash). |
+| **`otadata`** | `0xE000` | `8 KB` | Lưu con trỏ khe boot hiện tại (`app0` hay `app1`) và trạng thái xác thực / rollback OTA. |
+| **`app0`** (`ota_0`) | `0x10000` | `6,25 MB` | Khe chứa firmware chính (hiện tại chiếm ~`1,85 MB` ≈ `28,2%`, đã bao gồm mảng model CNN `cnn_model_data.h` `641 KB`). |
+| **`app1`** (`ota_1`) | `0x650000` | `6,25 MB` | Khe dự phòng cho cơ chế **OTA kép A/B**: firmware mới luôn ghi vào khe không chạy rồi mới đổi con trỏ boot sang khe mới. |
+| **`spiffs`** | `0xC90000` | `3,375 MB` | Phân vùng tệp tin, được firmware mount bằng hệ thống tệp **LittleFS** để lưu ảnh nền `/tinyml_bg.bin` (~`18 KB`, còn trống hơn `3,3 MB`). |
+| **`coredump`** | `0xFF0000` | `64 KB` | Vùng lưu ảnh bộ nhớ khi hệ thống gặp lỗi nghiêm trọng (Crash Dump). |
+
+### 7.2. Phân tách lưu trữ: **NVS (`Preferences`)** vs **LittleFS**
+1. **Dữ liệu nhỏ (cấu hình & trạng thái) → lưu trong NVS (`20 KB`):**
+   * `locker_cam`: thông số Wi-Fi STA (`wifi_ssid`, `wifi_pass`) và tọa độ vùng quan sát ROI (`roi_x`, `roi_y`, `roi_w`, `roi_h`).
+   * `locker_mqtt`: cấu hình Broker Mosquitto LAN (`host`, `port`, `user`, `pass`).
+   * `locker_fsm`: trạng thái tủ (`state`), cờ hàng dễ vỡ (`fragile`) và cảnh báo móp (`dmg_warn`) để phục hồi đúng trạng thái sau khi mất điện.
+   * `locker_ota`: phiên bản đích đang chờ xác nhận sau khởi động lại (`pending_ver`).
+2. **Dữ liệu nhị phân lớn (ảnh nền trừ nền `tinyml.cpp`) → lưu trong LittleFS (`/tinyml_bg.bin`):**
+   * **Lý do kỹ thuật:** Ảnh nền RGB thu nhỏ theo ROI có kích thước lên tới `I2F_WORK_MAX × I2F_WORK_MAX × 3` (tối đa `80 × 80 × 3 = 19.200 byte`, thực tế với ROI chuẩn là `75 × 80 × 3 = 18.000 byte`). Kích thước blob này vượt giới hạn thực tế của phân vùng `nvs` `20 KB`, khiến `nvs_set_blob` thất bại (trả lỗi `ESP_ERR_NVS_VALUE_TOO_LONG` và có thể gây panic trên Core 1 nếu cố ghi).
+   * **Cấu trúc tệp `/tinyml_bg.bin`:** gồm `BgFileHeader` (`28 byte`: `magic = 0x42473031`, tọa độ ROI lúc chụp, `bg_w`, `bg_h`) theo sau bởi `bg_w × bg_h × 3` byte RGB. Khi khởi động lại, nếu phát hiện ROI đã thay đổi, firmware tự động bỏ qua ảnh nền cũ và yêu cầu `POST /calib` lại.
+   * **An toàn bộ đệm PSRAM:** Khi ghi `/tinyml_bg.bin`, `save_background()` chép từng khối **`512 byte`** từ `s_ctx->bg` (nằm trong PSRAM) qua mảng đệm `chunk[512]` trên stack (SRAM nội) trước khi ghi xuống Flash để đảm bảo an toàn truy cập SPI Flash.
+
+### 7.3. Quản lý Bộ nhớ chạy: SRAM nội (`320 KB`) & PSRAM (`8 MB`)
+* **SRAM nội (`320 KB` DRAM):** Tĩnh chiếm ~`73,3 KB` (`22,4%`). Các ngăn xếp FreeRTOS (`task_web` `16 KB`, `task_fsm_ai` `16 KB`, `task_net` `8 KB`, `task_espnow_tx` `4 KB`, `task_button` `2 KB`), queue/mutex và ngăn xếp Wi-Fi/TCP được cấp phát trong SRAM để đảm bảo tốc độ truy cập và an toàn khi ngắt/Flash hoạt động.
+* **PSRAM OPI (`8 MB`):** Chứa các bộ đệm dữ liệu lớn gồm 2 frame buffer camera OV3660 SVGA (`800×600`), bộ đệm giải mã/cắt JPEG ROI (`camera.cpp`), ngữ cảnh `i2f_ctx_t` (`~77 KB`), và vùng nhớ Arena của TensorFlow Lite Micro (`353 KB`). Sau khi khởi tạo đầy đủ, hệ thống vẫn còn trống **`~7,06 MB` PSRAM**.
+
+---
+
+## 8. Cơ chế Cập nhật Firmware Từ xa (OTA) & Tự phục hồi (Anti-Rollback)
+
+### 8.1. Hai kênh cập nhật OTA trên `LOCKER_CAM` (`firmware/cam_edge/src/ota.cpp`)
+Firmware hiện tại (`CAM_FW_VERSION = "1.1.0"`) hỗ trợ cả cập nhật tự động từ Cloud lẫn nạp thủ công qua mạng LAN:
+
+1. **Kênh 1 — OTA từ Cloud CoreIOT qua PC Gateway (HTTP Stream + Checksum):**
+   ```text
+   CoreIOT Shared Attributes (fw_title, fw_version, fw_checksum, fw_checksum_algorithm)
+        │
+        ▼ (MQTT v1/gateway/attributes)
+   PC Gateway (gateway_bridge.py) ──► Tải .bin về gateway/ota_bins/ & mở HTTP Server LAN
+        │
+        ▼ (MQTT local/locker_cam/cmd: method="otaUpgrade", url, version, checksum)
+   ESP32-S3-CAM (task_net -> ota_loop() -> execute_http_ota())
+        ├── 1. Tải stream HTTP từng khối 2 KB (timeout không dữ liệu 15 s)
+        ├── 2. Ghi trực tiếp vào khe app0/app1 còn lại (Update.begin / Update.write)
+        ├── 3. Tính song song mã băm MD5 hoặc SHA-256 (mbedtls) để kiểm tra toàn vẹn
+        ├── 4. Khớp checksum -> Update.end(true) chuyển con trỏ boot trong otadata
+        └── 5. Lưu pending_ver vào NVS (locker_ota) và ESP.restart()
+   ```
+2. **Kênh 2 — OTA Web cục bộ (`GET/POST /update`):**
+   * Người quản trị mở `http://<IP_CAM>/update` trên trình duyệt, chọn file `.bin` và tải lên trực tiếp qua HTTP multipart với thanh tiến độ phần trăm; `task_web` ghi tuần tự vào khe OTA dự phòng qua `Update.write()` và khởi động lại sau `800 ms`.
+
+### 8.2. Báo cáo trạng thái `fw_state` & Cơ chế Anti-Rollback chống Brick
+* **Chu trình trạng thái `fw_state`** (publish tới `local/locker_cam/ota` và đồng bộ lên CoreIOT):
+  * `IDLE` → `DOWNLOADING` → `DOWNLOADED` → `VERIFIED` → `UPDATING` → *(khởi động lại)* → `UPDATED` (hoặc `FAILED` kèm chuỗi lỗi `fw_error` nếu mất Wi-Fi, HTTP lỗi, sai checksum hoặc đứt luồng).
+* **Chống hỏng mạch (Anti-Rollback):**
+  * Khi ESP32-S3 khởi động vào firmware mới ở `setup()`, hàm `ota_init()` kiểm tra NVS `locker_ota/pending_ver` để phát hiện vừa nâng cấp xong (đặt `s_state = "UPDATED"` và publish báo lên Gateway) và gọi **`esp_ota_mark_app_valid_cancel_rollback()`**.
+  * Nếu bản firmware mới bị lỗi nghiêm trọng khiến chip crash/treo trước khi chạy tới `ota_init()`, Bootloader ESP-IDF ở lần khởi động lại tiếp theo sẽ phát hiện ảnh chưa được đánh dấu hợp lệ và **tự động lùi (rollback) về firmware ổn định ở khe cũ** (`app0` ↔ `app1`).
+
+### 8.3. OTA trên `Yolo UNO` (`LOCKER_NODE`)
+* Mạch `Yolo UNO` sử dụng cơ chế HTTP OTA tích hợp sẵn của **Tasmota32**: cấu hình địa chỉ file firmware qua lệnh `OtaUrl <url>` và kích hoạt nâng cấp bằng `Upgrade 1` qua giao diện Web Tasmota hoặc qua MQTT (`cmnd/locker_node/OtaUrl`, `cmnd/locker_node/Upgrade`).

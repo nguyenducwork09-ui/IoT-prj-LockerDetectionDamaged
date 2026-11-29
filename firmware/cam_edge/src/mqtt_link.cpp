@@ -1,7 +1,8 @@
-// MQTT LAN tới Gateway: local/locker_cam/state, cmd, rpc_resp, lwt (TV1 / TV2)
+// MQTT LAN tới Gateway: local/locker_cam/state, cmd, rpc_resp, lwt, ota (TV1 / TV2)
 #include "mqtt_link.h"
 #include "bay_fsm.h"
 #include "espnow_link.h"
+#include "ota.h"
 
 #include <ArduinoJson.h>
 #include <Preferences.h>
@@ -14,7 +15,7 @@ static const char *TOPIC_CMD      = "local/locker_cam/cmd";
 static const char *TOPIC_RPC_RESP = "local/locker_cam/rpc_resp";
 static const char *TOPIC_LWT      = "local/locker_cam/lwt";
 static const char *TOPIC_EVENT    = "local/locker_cam/event";
-static const char *FW_VERSION     = "1.0.0";
+static const char *TOPIC_OTA      = "local/locker_cam/ota";
 
 static WiFiClient   s_wifi_client;
 static PubSubClient s_mqtt(s_wifi_client);
@@ -72,7 +73,10 @@ static void publish_state(const FsmSnapshot &snap) {
   doc["espnow_tx_ok"]    = ss.tx_ok;
   doc["espnow_tx_fail"]  = ss.tx_fail;
   doc["espnow_retries"]  = ss.retries;
-  doc["fw_version"]      = FW_VERSION;
+  doc["espnow_rtt_ms"]   = ss.last_rtt_us / 1000.0f;
+  doc["espnow_avg_rtt_ms"] = ss.avg_rtt_us / 1000.0f;
+  doc["fw_version"]      = CAM_FW_VERSION;
+  doc["fw_state"]        = ota_get_state();
   doc["ip"]              = WiFi.localIP().toString();
 
   String payload;
@@ -107,7 +111,7 @@ static void handle_cmd_message(char *topic, uint8_t *payload, unsigned int lengt
   if (method == "reserveLocker") {
     bool fragile = params["fragile"] | false;
     ok = bay_fsm_on_reserve(fragile);
-  } else if (method == "unlockLocker") {
+  } else if (method == "unlockLocker" || method == "unlockBay") {
     ok = bay_fsm_on_unlock();
   } else if (method == "resetLocker") {
     bay_fsm_on_reset();
@@ -136,6 +140,12 @@ static void handle_cmd_message(char *topic, uint8_t *payload, unsigned int lengt
   } else if (method == "capture") {
     extra_url = String("http://") + WiFi.localIP().toString() + "/capture";
     ok = true;
+  } else if (method == "otaUpgrade") {
+    String url      = params["url"] | "";
+    String ver      = params["version"] | "";
+    String checksum = params["checksum"] | "";
+    String alg      = params["checksum_alg"] | "";
+    ok = ota_start_http(url, ver, checksum, alg);
   } else if (method == "reboot") {
     ok = true;
     s_pending_reboot = true;
@@ -192,6 +202,19 @@ void mqtt_clear_config() {
 
 void mqtt_link_request_publish_state() {
   s_force_pub = true;
+}
+
+void mqtt_link_publish_ota_state(const char *fw_state, const char *target_ver, const char *err_msg) {
+  if (!s_mqtt.connected()) return;
+  JsonDocument doc;
+  doc["fw_version"] = CAM_FW_VERSION;
+  doc["fw_state"]   = fw_state ? fw_state : "";
+  if (target_ver && target_ver[0] != '\0') doc["target_version"] = target_ver;
+  if (err_msg && err_msg[0] != '\0') doc["fw_error"] = err_msg;
+  String payload;
+  serializeJson(doc, payload);
+  s_mqtt.publish(TOPIC_OTA, payload.c_str(), false);
+  s_mqtt.loop();
 }
 
 bool mqtt_link_connected() {
