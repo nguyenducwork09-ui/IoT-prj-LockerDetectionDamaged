@@ -6,3 +6,6 @@ numpy>=1.24
 requests>=2.31
 # tùy chọn: tăng tỉ lệ đọc QR; trên Windows cần Visual C++ 2013 Redistributable (x64)
 pyzbar>=0.1.9
+# gateway/app/kiosk.py & gateway/app/events.py
+streamlit>=1.38
+pandas>=2.0

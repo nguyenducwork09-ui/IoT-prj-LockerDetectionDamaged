@@ -580,16 +580,24 @@ def render_dashboard(embedded: bool = False):
             with st.container(border=True):
                 st.markdown('<div class="panel-header"><span class="panel-title">Đăng ký đơn hàng mới</span><span class="panel-meta">Shipper dùng mã này tại Kiosk</span></div>', unsafe_allow_html=True)
                 with st.form("adm_add_order_form", clear_on_submit=True):
-                    oc1, oc2, oc3 = st.columns([1.1, 1.2, 1], gap="small")
+                    oc1, oc2 = st.columns(2, gap="small")
                     with oc1:
                         new_code = st.text_input("Mã vận đơn", placeholder="VD: SPX999888")
                     with oc2:
                         new_name = st.text_input("Tên người nhận", placeholder="VD: Nguyen Van D")
+                    oc3, oc4 = st.columns(2, gap="small")
                     with oc3:
                         new_phone = st.text_input("Số điện thoại", placeholder="0901234567")
+                    with oc4:
+                        new_email = st.text_input("Email người nhận", placeholder="VD: khach@gmail.com")
                     if st.form_submit_button("Thêm đơn hàng (PENDING)", type="primary", width="stretch"):
                         if new_code.strip() and new_name.strip():
-                            add_order(new_code, new_name, new_phone or "0900000000")
+                            add_order(
+                                new_code,
+                                new_name,
+                                new_phone or "0900000000",
+                                recipient_email=new_email or "",
+                            )
                             st.success(f"Đã thêm đơn {new_code.strip().upper()} vào danh sách chờ giao.")
                             st.cache_data.clear()
                             st.rerun()

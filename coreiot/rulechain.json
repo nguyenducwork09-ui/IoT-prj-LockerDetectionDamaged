@@ -191,8 +191,8 @@
         "debugMode": false,
         "configuration": {
           "scriptLang": "TBEL",
-          "jsScript": "return msg.device_status === 'OFFLINE' || msg.active === false || metadata.messageType === 'INACTIVITY_EVENT';",
-          "tbelScript": "return msg.device_status == 'OFFLINE' || msg.active == false || metadata.messageType == 'INACTIVITY_EVENT';"
+          "jsScript": "return msg.online === false || msg.alert === 'CAM_HEARTBEAT_LOST' || msg.device_status === 'OFFLINE' || msg.active === false || metadata.messageType === 'INACTIVITY_EVENT';",
+          "tbelScript": "return msg.online == false || msg.alert == 'CAM_HEARTBEAT_LOST' || msg.device_status == 'OFFLINE' || msg.active == false || metadata.messageType == 'INACTIVITY_EVENT';"
         }
       },
       {
