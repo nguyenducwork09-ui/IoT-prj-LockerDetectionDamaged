@@ -89,9 +89,9 @@
                   "postFuncBody": null
                 },
                 {
-                  "name": "height_mm",
+                  "name": "height_cm",
                   "type": "timeseries",
-                  "label": "Chiều cao hộp",
+                  "label": "Chiều cao hộp (cm)",
                   "color": "#9c27b0",
                   "settings": {},
                   "_hash": 0.053719433123070814,
@@ -838,7 +838,7 @@
             "title": "",
             "buttonText": "MỞ TỦ KHẨN CẤP",
             "oneWayElseTwoWay": true,
-            "methodName": "unlockBay",
+            "methodName": "unlockLocker",
             "methodParams": "{\"bay\": 1}",
             "requestTimeout": 5000,
             "showError": false,
