@@ -35,10 +35,17 @@ def init_db(db_path=None):
             tracking_code TEXT PRIMARY KEY,
             recipient_name TEXT NOT NULL,
             recipient_phone TEXT NOT NULL,
+            recipient_email TEXT DEFAULT '',
             status TEXT DEFAULT 'PENDING',  -- PENDING (chờ giao), DELIVERED (đã nhận), CANCELLED
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+
+    # Bổ sung cột recipient_email nếu DB cũ đã tồn tại từ trước
+    try:
+        cursor.execute("ALTER TABLE orders ADD COLUMN recipient_email TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
 
     # 2. Bảng quản lý trạng thái hiện tại của tủ (1 ngăn)
     cursor.execute("""
@@ -130,6 +137,8 @@ def update_locker_state(bay_id=1, state=None, current_tracking=None, locked=None
             updates.append("occupied_since = CURRENT_TIMESTAMP")
         elif state == "EMPTY":
             updates.append("occupied_since = NULL")
+            if current_tracking is None:
+                updates.append("current_tracking = NULL")
     if current_tracking is not None:
         updates.append("current_tracking = ?")
         params.append(current_tracking)
@@ -179,17 +188,18 @@ def reset_sample_orders(db_path=None):
     conn.close()
 
 
-def add_order(tracking_code, recipient_name, recipient_phone="0900000000", db_path=None):
+def add_order(tracking_code, recipient_name, recipient_phone="0900000000", recipient_email="", db_path=None):
     """Thêm đơn hàng mới vào danh sách chờ giao."""
     conn = get_connection(db_path)
     conn.execute("""
-        INSERT INTO orders (tracking_code, recipient_name, recipient_phone, status)
-        VALUES (?, ?, ?, 'PENDING')
+        INSERT INTO orders (tracking_code, recipient_name, recipient_phone, recipient_email, status)
+        VALUES (?, ?, ?, ?, 'PENDING')
         ON CONFLICT(tracking_code) DO UPDATE SET
             recipient_name = excluded.recipient_name,
             recipient_phone = excluded.recipient_phone,
+            recipient_email = excluded.recipient_email,
             status = 'PENDING'
-    """, (tracking_code.strip().upper(), recipient_name.strip(), recipient_phone.strip()))
+    """, (tracking_code.strip().upper(), recipient_name.strip(), recipient_phone.strip(), (recipient_email or "").strip()))
     conn.commit()
     conn.close()
 
@@ -199,12 +209,12 @@ def get_all_orders(status_filter=None, db_path=None):
     conn = get_connection(db_path)
     if status_filter and status_filter != "ALL":
         rows = conn.execute(
-            "SELECT tracking_code, recipient_name, recipient_phone, status, created_at FROM orders WHERE status = ? ORDER BY created_at DESC",
+            "SELECT tracking_code, recipient_name, recipient_phone, recipient_email, status, created_at FROM orders WHERE status = ? ORDER BY created_at DESC",
             (status_filter,),
         ).fetchall()
     else:
         rows = conn.execute(
-            "SELECT tracking_code, recipient_name, recipient_phone, status, created_at FROM orders ORDER BY created_at DESC"
+            "SELECT tracking_code, recipient_name, recipient_phone, recipient_email, status, created_at FROM orders ORDER BY created_at DESC"
         ).fetchall()
     conn.close()
     return [dict(r) for r in rows]

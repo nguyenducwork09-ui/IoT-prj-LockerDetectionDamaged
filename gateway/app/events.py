@@ -21,10 +21,22 @@ from app.db import (
     get_connection,
     get_event_statistics,
     get_locker_state,
+    get_order,
     init_db,
     reset_sample_orders,
     update_locker_state,
     update_order_status,
+)
+from app.notifier import (
+    get_support_contact,
+    is_smtp_configured,
+    send_email,
+    send_otp_email,
+)
+from app.otp import (
+    get_active_otp_info,
+    get_default_otp_validity_sec,
+    reissue_otp,
 )
 from app.ui_theme import (
     STATE_DISPLAY,
@@ -45,14 +57,16 @@ EVENT_TYPES = {
     "QR_MISMATCH": {"label": "Sai mã QR", "pill": "pill-warn", "color": "#f59e0b"},
     "TAMPER": {"label": "Phá tủ", "pill": "pill-danger", "color": "#ef4444"},
     "OTP_BRUTEFORCE": {"label": "Dò mã OTP", "pill": "pill-danger", "color": "#ef4444"},
+    "OTP_REISSUE_REQ": {"label": "Yêu cầu cấp OTP", "pill": "pill-warn", "color": "#f59e0b"},
+    "OTP_REISSUE": {"label": "Cấp lại OTP", "pill": "pill-info", "color": "#3b82f6"},
     "OVERDUE": {"label": "Quá hạn lưu tủ", "pill": "pill-warn", "color": "#f59e0b"},
     "DEVICE_OFFLINE": {"label": "Mất kết nối", "pill": "pill-neutral", "color": "#64748b"},
 }
 
 EVENT_GROUPS = {
     "ALL": ("Tất cả sự kiện", None),
-    "DELIVERY": ("Giao & nhận hàng (DEPOSIT / PICKUP)", ["DEPOSIT", "PICKUP"]),
-    "ISSUE": ("Bất thường hàng hóa (Hàng móp / Sai QR / Quá hạn)", ["DAMAGED", "QR_MISMATCH", "OVERDUE"]),
+    "DELIVERY": ("Giao & nhận hàng (DEPOSIT / PICKUP / Cấp OTP)", ["DEPOSIT", "PICKUP", "OTP_REISSUE"]),
+    "ISSUE": ("Bất thường & Hỗ trợ (Hàng móp / Sai QR / Quá hạn / Yêu cầu OTP)", ["DAMAGED", "QR_MISMATCH", "OVERDUE", "OTP_REISSUE_REQ"]),
     "SECURITY": ("An ninh & Thiết bị (Phá tủ / Dò OTP / Mất kết nối)", ["TAMPER", "OTP_BRUTEFORCE", "DEVICE_OFFLINE"]),
 }
 
@@ -213,6 +227,12 @@ def _format_event_summary(event_type: str, meta: dict) -> str:
         parts.append(f"Lưu tủ: <b style='color:#fbbf24;'>{meta['hours_in_locker']} giờ</b>")
     if "device" in meta:
         parts.append(f"Thiết bị: <b>{html.escape(str(meta['device']))}</b> ({html.escape(str(meta.get('cause', '')))})")
+    if "issued_by" in meta:
+        parts.append(f"Cấp bởi: <b style='color:#f1f5f9;'>{html.escape(str(meta['issued_by']))}</b>")
+    if "expires_at" in meta:
+        parts.append(f"Hạn mới: <b>{html.escape(str(meta['expires_at']))}</b>")
+    if "expired_at" in meta:
+        parts.append(f"Hết hạn lúc: <b style='color:#fbbf24;'>{html.escape(str(meta['expired_at']))}</b>")
     if "alert" in meta:
         parts.append(f"<span style='color:#f87171;'>{html.escape(str(meta['alert']))}</span>")
     if "stage" in meta and meta["stage"] == "DOOR_OPENED":
@@ -521,6 +541,18 @@ def render_dashboard(embedded: bool = False):
                 height_cm = round((locker.get("height_mm") or 0) / 10.0, 1)
                 box_cls = locker.get("box_class") or "EMPTY"
                 occupied_since = locker.get("occupied_since") or "—"
+                otp_info = get_active_otp_info(1)
+                if otp_info:
+                    if otp_info["is_locked"]:
+                        otp_badge = f"<span style='color:#f87171;'>Đang khóa {otp_info['lock_remaining_seconds']}s (sai 3 lần)</span>"
+                    elif otp_info["is_expired"]:
+                        otp_badge = f"<span style='color:#fbbf24;'>Đã hết hạn ({html.escape(otp_info['expires_at'])})</span>"
+                    else:
+                        rem_m = max(1, otp_info["remaining_seconds"] // 60)
+                        otp_badge = f"<span style='color:#34d399;'>Còn hạn ~{rem_m} phút (đến {html.escape(otp_info['expires_at'])})</span>"
+                else:
+                    otp_badge = "<span style='color:#64748b;'>Chưa cấp OTP</span>"
+
                 bay_html = (
                     f'<div class="bay-card {card_mod}">'
                     '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">'
@@ -533,12 +565,13 @@ def render_dashboard(embedded: bool = False):
                     f'<span>Cao: <b style="color:#e2e8f0;">{height_cm} cm</b></span>'
                     f'<span>Chốt: <b style="color:#e2e8f0;">{lock_txt}</b></span>'
                     '</div>'
-                    f'<div style="font-size:11.5px; color:#64748b; margin-top:6px;">Lưu tủ từ: {html.escape(str(occupied_since))}</div>'
+                    f'<div style="font-size:12px; color:#94a3b8; margin-top:6px;">Trạng thái OTP: {otp_badge}</div>'
+                    f'<div style="font-size:11.5px; color:#64748b; margin-top:4px;">Lưu tủ từ: {html.escape(str(occupied_since))}</div>'
                     '</div>'
                 )
                 st.markdown(bay_html, unsafe_allow_html=True)
 
-                b1, b2, b3 = st.columns(3, gap="small")
+                b1, b2, b3, b4 = st.columns(4, gap="small")
                 with b1:
                     if st.button("Mở tủ từ xa", key="adm_unlock", width="stretch"):
                         update_locker_state(1, state="OPEN_PICKUP", locked=0)
@@ -548,16 +581,54 @@ def render_dashboard(embedded: bool = False):
                         st.cache_data.clear()
                         st.rerun()
                 with b2:
+                    can_reissue = fsm_state == "OCCUPIED" or bool(locker.get("current_tracking"))
+                    if st.button("Cấp lại OTP", key="adm_reissue_otp", disabled=not can_reissue, width="stretch"):
+                        new_otp, tr_code, exp_at = reissue_otp(1, tracking_code=locker.get("current_tracking"))
+                        ord_row = get_order(tr_code) or {}
+                        ok_mail, mail_msg = send_otp_email(
+                            ord_row.get("recipient_email"),
+                            tr_code,
+                            new_otp,
+                            get_default_otp_validity_sec(),
+                            is_reissue=True,
+                        )
+                        st.session_state["adm_last_reissue"] = (tr_code, new_otp, exp_at, ok_mail, mail_msg)
+                        st.cache_data.clear()
+                        st.rerun()
+                with b3:
                     if st.button("Reset EMPTY", key="adm_reset", width="stretch"):
                         update_locker_state(1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0)
                         _, msg_m = publish_cam_cmd("resetLocker", {})
                         st.toast(msg_m)
                         st.cache_data.clear()
                         st.rerun()
-                with b3:
+                with b4:
                     if st.button("Làm mới", key="adm_refresh", width="stretch"):
                         st.cache_data.clear()
                         st.rerun()
+
+                if "adm_last_reissue" in st.session_state:
+                    r_code, r_otp, r_exp, r_ok, r_msg = st.session_state["adm_last_reissue"]
+                    st.info(f"OTP mới đơn **{r_code}**: **{r_otp}** (hạn đến {r_exp}) — {r_msg}")
+
+                st.markdown("---")
+                st.markdown('<div class="panel-title" style="margin-bottom:6px;">Thông báo Email (Gmail SMTP)</div>', unsafe_allow_html=True)
+                _, sup_email = get_support_contact()
+                if is_smtp_configured():
+                    st.caption(f"Đã cấu hình SMTP (gửi về Email người nhận hoặc `{sup_email}`).")
+                else:
+                    st.caption("Chưa cấu hình `SMTP_EMAIL` / `SMTP_APP_PASSWORD` trong `.env` (đang chạy offline).")
+                test_mail_to = st.text_input("Email test thử:", value=sup_email, key="adm_test_email_to")
+                if st.button("Gửi Email kiểm tra SMTP", key="adm_send_test_email", width="stretch"):
+                    ok_t, msg_t = send_email(
+                        test_mail_to,
+                        "[Smart Locker] Kiểm tra kết nối SMTP",
+                        "Đây là email kiểm tra từ hệ thống Smart Parcel Locker Gateway.",
+                    )
+                    if ok_t:
+                        st.success(msg_t)
+                    else:
+                        st.warning(msg_t)
 
                 st.markdown("---")
                 st.markdown('<div class="panel-title" style="margin-bottom:8px;">Camera ESP32-S3-CAM</div>', unsafe_allow_html=True)
@@ -580,16 +651,16 @@ def render_dashboard(embedded: bool = False):
             with st.container(border=True):
                 st.markdown('<div class="panel-header"><span class="panel-title">Đăng ký đơn hàng mới</span><span class="panel-meta">Shipper dùng mã này tại Kiosk</span></div>', unsafe_allow_html=True)
                 with st.form("adm_add_order_form", clear_on_submit=True):
-                    oc1, oc2, oc3 = st.columns([1.1, 1.2, 1], gap="small")
+                    oc1, oc2 = st.columns(2, gap="small")
                     with oc1:
                         new_code = st.text_input("Mã vận đơn", placeholder="VD: SPX999888")
+                        new_phone = st.text_input("Số điện thoại", placeholder="0901234567")
                     with oc2:
                         new_name = st.text_input("Tên người nhận", placeholder="VD: Nguyen Van D")
-                    with oc3:
-                        new_phone = st.text_input("Số điện thoại", placeholder="0901234567")
+                        new_email = st.text_input("Email người nhận (nhận OTP)", placeholder="khachhang@gmail.com")
                     if st.form_submit_button("Thêm đơn hàng (PENDING)", type="primary", width="stretch"):
                         if new_code.strip() and new_name.strip():
-                            add_order(new_code, new_name, new_phone or "0900000000")
+                            add_order(new_code, new_name, new_phone or "0900000000", new_email or "")
                             st.success(f"Đã thêm đơn {new_code.strip().upper()} vào danh sách chờ giao.")
                             st.cache_data.clear()
                             st.rerun()

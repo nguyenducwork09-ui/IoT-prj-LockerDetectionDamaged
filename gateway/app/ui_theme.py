@@ -509,8 +509,8 @@ def fetch_cam_snapshot(cam_ip: str, use_roi: bool = True, timeout_s: float = 1.8
         return None, str(exc)
 
 
-def publish_cam_cmd(method: str, params: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
-    """Gửi lệnh MQTT tới LOCKER_CAM qua Mosquitto LAN nếu broker đang chạy."""
+def _publish_local_mqtt(topic: str, payload_dict: dict[str, Any], action_label: str) -> tuple[bool, str]:
+    """Hàm dùng chung để gửi gói JSON qua Mosquitto LAN nếu broker đang chạy."""
     try:
         import paho.mqtt.client as mqtt
     except ImportError:
@@ -526,16 +526,28 @@ def publish_cam_cmd(method: str, params: Optional[dict[str, Any]] = None) -> tup
     port = int(os.getenv("LOCAL_MQTT_PORT", "1883"))
     user = os.getenv("LOCAL_MQTT_USER", "")
     pwd = os.getenv("LOCAL_MQTT_PASS", "")
-    payload = json.dumps({"method": method, "params": params or {}, "id": int(os.getpid()) % 10000 + 100})
+    payload = json.dumps(payload_dict, ensure_ascii=False)
 
     try:
         client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id="kiosk_cmd_pub")
         if user:
             client.username_pw_set(user, pwd)
         client.connect(host, port, keepalive=5)
-        info = client.publish("local/locker_cam/cmd", payload, qos=1)
+        info = client.publish(topic, payload, qos=1)
         info.wait_for_publish(timeout=1.5)
         client.disconnect()
-        return True, f"Đã gửi lệnh {method} qua MQTT ({host}:{port})"
+        return True, f"Đã gửi {action_label} qua MQTT ({host}:{port})"
     except Exception as exc:
         return False, f"Chế độ offline (chưa nối Mosquitto: {exc})"
+
+
+def publish_cam_cmd(method: str, params: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
+    """Gửi lệnh MQTT tới LOCKER_CAM qua Mosquitto LAN nếu broker đang chạy."""
+    payload = {"method": method, "params": params or {}, "id": int(os.getpid()) % 10000 + 100}
+    return _publish_local_mqtt("local/locker_cam/cmd", payload, f"lệnh {method}")
+
+
+def publish_kiosk_event(event_type: str, meta: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
+    """Gửi sự kiện phát sinh tại Kiosk (như OTP_BRUTEFORCE) lên Gateway Bridge qua MQTT LAN."""
+    payload = {"event": event_type, "bay": 1, **(meta or {})}
+    return _publish_local_mqtt("local/kiosk/event", payload, f"sự kiện {event_type}")
