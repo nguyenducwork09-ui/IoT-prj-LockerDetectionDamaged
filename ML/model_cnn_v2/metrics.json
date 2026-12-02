@@ -1,0 +1,167 @@
+{
+  "valid": {
+    "accuracy": 0.9127,
+    "macro_f1": 0.9127,
+    "per_class": {
+      "EMPTY": {
+        "precision": 0.994,
+        "recall": 1.0,
+        "f1": 0.997,
+        "support": 500
+      },
+      "BOX_OK": {
+        "precision": 0.849,
+        "recall": 0.9,
+        "f1": 0.874,
+        "support": 500
+      },
+      "BOX_DAMAGED": {
+        "precision": 0.897,
+        "recall": 0.838,
+        "f1": 0.867,
+        "support": 500
+      }
+    },
+    "confusion_matrix": [
+      [
+        500,
+        0,
+        0
+      ],
+      [
+        2,
+        450,
+        48
+      ],
+      [
+        1,
+        80,
+        419
+      ]
+    ]
+  },
+  "test": {
+    "accuracy": 0.9053,
+    "macro_f1": 0.905,
+    "per_class": {
+      "EMPTY": {
+        "precision": 0.992,
+        "recall": 1.0,
+        "f1": 0.996,
+        "support": 500
+      },
+      "BOX_OK": {
+        "precision": 0.833,
+        "recall": 0.9,
+        "f1": 0.865,
+        "support": 500
+      },
+      "BOX_DAMAGED": {
+        "precision": 0.895,
+        "recall": 0.816,
+        "f1": 0.854,
+        "support": 500
+      }
+    },
+    "confusion_matrix": [
+      [
+        500,
+        0,
+        0
+      ],
+      [
+        2,
+        450,
+        48
+      ],
+      [
+        2,
+        90,
+        408
+      ]
+    ]
+  },
+  "test_baseline_majority": 0.3333,
+  "valid_int8": {
+    "accuracy": 0.9047,
+    "macro_f1": 0.9043,
+    "per_class": {
+      "EMPTY": {
+        "precision": 0.994,
+        "recall": 1.0,
+        "f1": 0.997,
+        "support": 500
+      },
+      "BOX_OK": {
+        "precision": 0.834,
+        "recall": 0.894,
+        "f1": 0.863,
+        "support": 500
+      },
+      "BOX_DAMAGED": {
+        "precision": 0.889,
+        "recall": 0.82,
+        "f1": 0.853,
+        "support": 500
+      }
+    },
+    "confusion_matrix": [
+      [
+        500,
+        0,
+        0
+      ],
+      [
+        2,
+        447,
+        51
+      ],
+      [
+        1,
+        89,
+        410
+      ]
+    ]
+  },
+  "test_int8": {
+    "accuracy": 0.9047,
+    "macro_f1": 0.9043,
+    "per_class": {
+      "EMPTY": {
+        "precision": 0.99,
+        "recall": 1.0,
+        "f1": 0.995,
+        "support": 500
+      },
+      "BOX_OK": {
+        "precision": 0.827,
+        "recall": 0.91,
+        "f1": 0.867,
+        "support": 500
+      },
+      "BOX_DAMAGED": {
+        "precision": 0.903,
+        "recall": 0.804,
+        "f1": 0.851,
+        "support": 500
+      }
+    },
+    "confusion_matrix": [
+      [
+        500,
+        0,
+        0
+      ],
+      [
+        2,
+        455,
+        43
+      ],
+      [
+        3,
+        95,
+        402
+      ]
+    ]
+  }
+}
