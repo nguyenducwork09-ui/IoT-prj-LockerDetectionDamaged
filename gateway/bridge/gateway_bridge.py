@@ -290,6 +290,13 @@ class LockerGatewayBridge:
                 "occupied": self._state["occupied"],
                 "locked": self._state["locked"],
             }
+        if locker_db is not None:
+            locker_db.update_locker_state(
+                1,
+                height_mm=int(round(height_cm * 10)),
+                item_present=1 if present else 0,
+                db_path=self.db_path,
+            )
         self.coreiot.send_telemetry(DEV_LOCKER, locker_tel)
 
     def _handle_node_state(self, data: dict[str, Any]) -> None:
@@ -405,11 +412,12 @@ class LockerGatewayBridge:
 
         if fsm_state == "EMPTY":
             locker_db.update_locker_state(
-                1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, db_path=self.db_path
+                1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, item_present=0, db_path=self.db_path
             )
         else:
+            inferred_present = 1 if (fsm_state == "OCCUPIED" or height_mm > 20) else None
             locker_db.update_locker_state(
-                1, state=fsm_state, locked=locked_int, box_class=box_class, height_mm=height_mm, db_path=self.db_path
+                1, state=fsm_state, locked=locked_int, box_class=box_class, height_mm=height_mm, item_present=inferred_present, db_path=self.db_path
             )
 
         if fsm_state == prev_state:

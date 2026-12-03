@@ -16,6 +16,7 @@ from app.db import (
     get_locker_state,
     get_order,
     init_db,
+    is_bay_physically_occupied,
     log_event_db,
     reset_sample_orders,
     update_locker_state,
@@ -117,13 +118,27 @@ def _init_session_state() -> None:
 
 def _reset_bay_to_empty() -> None:
     """Đưa ngăn tủ về trạng thái trống an toàn và gửi lệnh reset tới CAM."""
-    update_locker_state(1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0)
+    update_locker_state(1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, item_present=0)
     publish_cam_cmd("resetLocker", {})
     st.session_state.otp_input = ""
     st.session_state.fragile_flag = False
     st.session_state.damaged_warning = False
     st.session_state.qr_status = "UNVERIFIED"
     _get_pending_orders.clear()
+
+
+def _try_finish_bay_and_close() -> bool:
+    """Chỉ cho phép đóng tủ về EMPTY khi cảm biến xác nhận đồ đã được lấy ra khỏi ngăn."""
+    latest = get_locker_state(1)
+    if is_bay_physically_occupied(latest):
+        h_cm = round(((latest or {}).get("height_mm") or 0) / 10.0, 1)
+        _set_flash(
+            "error",
+            f"⛔ Không thể đóng tủ! Cảm biến phát hiện vẫn còn đồ bên trong (cao ~{h_cm} cm). Vui lòng lấy hết hàng ra trước.",
+        )
+        return False
+    _reset_bay_to_empty()
+    return True
 
 
 def _format_ttl_vi(seconds: int) -> str:
@@ -152,6 +167,7 @@ if not state:
 
 fsm_state = state["state"]
 current_tracking = state.get("current_tracking") or ""
+item_still_inside = is_bay_physically_occupied(state)
 active_otp_info = get_active_otp_info(1)
 rendered_otp_sig = _otp_signature(active_otp_info)
 
@@ -168,6 +184,7 @@ def _sync_external_db_changes() -> None:
     if (
         latest["state"] != fsm_state
         or (latest.get("current_tracking") or "") != current_tracking
+        or is_bay_physically_occupied(latest) != item_still_inside
         or latest_otp_sig != rendered_otp_sig
     ):
         _get_pending_orders.clear()
@@ -226,14 +243,19 @@ with tab_pickup:
                     <div>
                         <div style="font-size:18px; font-weight:800;">🎉 XÁC THỰC THÀNH CÔNG · CỬA TỦ ĐÃ MỞ!</div>
                         <div style="font-size:14px; margin-top:4px;">Mã vận đơn: <b>{current_tracking}</b></div>
-                        <div style="font-size:13px; margin-top:6px; color:#d1fae5;">Quý khách vui lòng lấy kiện hàng ra khỏi ngăn tủ và đóng cửa lại.</div>
+                        <div style="font-size:13px; margin-top:6px; color:#d1fae5;">Quý khách vui lòng lấy kiện hàng ra khỏi ngăn tủ trước khi đóng cửa lại.</div>
                     </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
+            if item_still_inside:
+                st.warning("📦 Cảm biến vẫn đang phát hiện bưu kiện bên trong tủ. Tủ sẽ không khóa lại cho tới khi bạn lấy hết đồ ra ngoài.")
+            else:
+                st.success("✅ Ngăn tủ đã trống. Quý khách có thể bấm nút bên dưới để đóng khóa tủ.")
+
             if st.button("TÔI ĐÃ LẤY HÀNG VÀ ĐÓNG CỬA TỦ", type="primary", key="btn_finish_pickup", width="stretch"):
-                _reset_bay_to_empty()
+                _try_finish_bay_and_close()
                 st.rerun()
 
         elif fsm_state == "EMPTY":
@@ -497,7 +519,7 @@ with tab_deposit:
             d1, d2 = st.columns(2, gap="small")
             with d1:
                 if st.button("XÁC NHẬN HỘP LÀNH (BOX_OK)", type="primary", key="btn_sim_ok", width="stretch"):
-                    update_locker_state(1, state="OCCUPIED", current_tracking=code_now, locked=1, box_class="BOX_OK", height_mm=85)
+                    update_locker_state(1, state="OCCUPIED", current_tracking=code_now, locked=1, box_class="BOX_OK", height_mm=85, item_present=1)
                     otp_code = generate_otp(1, tracking_code=code_now)
                     st.session_state.last_otp_generated = otp_code
                     st.session_state.qr_status = "MATCH"
@@ -518,7 +540,7 @@ with tab_deposit:
                     st.rerun()
 
                 if st.button("BÁO SAI MÃ QR (QR_MISMATCH)", key="btn_sim_qr_err", width="stretch"):
-                    update_locker_state(1, state="REJECTED", current_tracking=code_now, locked=0, box_class="BOX_OK", height_mm=82)
+                    update_locker_state(1, state="REJECTED", current_tracking=code_now, locked=0, box_class="BOX_OK", height_mm=82, item_present=1)
                     st.session_state.qr_status = "MISMATCH"
                     log_event_db(
                         "QR_MISMATCH",
@@ -531,7 +553,7 @@ with tab_deposit:
             with d2:
                 if st.button("PHÁT HIỆN HỘP MÓP (BOX_DAMAGED)", key="btn_sim_dmg", width="stretch"):
                     if is_fragile:
-                        update_locker_state(1, state="REJECTED", current_tracking=code_now, locked=0, box_class="BOX_DAMAGED", height_mm=70)
+                        update_locker_state(1, state="REJECTED", current_tracking=code_now, locked=0, box_class="BOX_DAMAGED", height_mm=70, item_present=1)
                         log_event_db(
                             "DAMAGED",
                             bay_id=1,
@@ -540,7 +562,7 @@ with tab_deposit:
                         send_async(send_alert_email, "DAMAGED", code_now, "Từ chối hàng dễ vỡ bị móp tại Kiosk.")
                         _set_flash("error", "Hàng dễ vỡ bị móp — từ chối nhận hàng (REJECTED)!")
                     else:
-                        update_locker_state(1, state="OCCUPIED", current_tracking=code_now, locked=1, box_class="BOX_DAMAGED", height_mm=72)
+                        update_locker_state(1, state="OCCUPIED", current_tracking=code_now, locked=1, box_class="BOX_DAMAGED", height_mm=72, item_present=1)
                         otp_code = generate_otp(1, tracking_code=code_now)
                         st.session_state.last_otp_generated = otp_code
                         st.session_state.damaged_warning = True
@@ -578,8 +600,10 @@ with tab_deposit:
                 """,
                 unsafe_allow_html=True,
             )
+            if item_still_inside:
+                st.warning("📦 Cảm biến vẫn đang phát hiện kiện hàng bên trong. Shipper vui lòng nhấc kiện hàng ra khỏi ngăn trước khi đóng.")
             if st.button("TÔI ĐÃ LẤY LẠI HÀNG VÀ ĐÓNG CỬA TỦ", type="primary", key="btn_finish_rejected", width="stretch"):
-                _reset_bay_to_empty()
+                _try_finish_bay_and_close()
                 st.rerun()
 
         else:
@@ -630,12 +654,16 @@ with st.expander("🛠️ Bảng điều khiển giả lập & Kết nối Camer
         st.caption("Giả lập nhanh trạng thái")
         if st.button("Giả lập tủ có hàng + Cấp OTP", key="admin_sim_occ", width="stretch"):
             tr = "SPX123456"
-            update_locker_state(1, state="OCCUPIED", current_tracking=tr, locked=1, box_class="BOX_OK", height_mm=85)
+            update_locker_state(1, state="OCCUPIED", current_tracking=tr, locked=1, box_class="BOX_OK", height_mm=85, item_present=1)
             otp = generate_otp(1, tracking_code=tr)
             st.session_state.last_otp_generated = otp
             log_event_db("DEPOSIT", bay_id=1, meta={"tracking_code": tr, "box_class": "BOX_OK", "box_conf": 0.95, "qr_valid": True})
             order_info = get_order(tr) or {}
             send_async(send_otp_email, order_info.get("recipient_email"), tr, otp, get_default_otp_validity_sec())
+            st.rerun()
+
+        if st.button("Mô phỏng đã lấy đồ ra (Cảm biến = Trống)", key="admin_sim_empty_sensor", width="stretch"):
+            update_locker_state(1, height_mm=0, item_present=0)
             st.rerun()
 
         if st.button("Giả lập cảnh báo phá tủ (TAMPER)", key="admin_sim_tamper", width="stretch"):

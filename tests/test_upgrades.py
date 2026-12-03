@@ -13,7 +13,7 @@ for p in (GATEWAY_DIR, BRIDGE_DIR):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from app.db import add_order, get_connection, get_locker_state, get_order, init_db, update_locker_state
+from app.db import add_order, get_connection, get_locker_state, get_order, init_db, is_bay_physically_occupied, update_locker_state
 from app.events import get_events
 from app.notifier import send_alert_email, send_otp_email
 from app.otp import generate_otp, get_active_otp_info, get_default_otp_validity_sec, reissue_otp, verify_otp
@@ -137,6 +137,21 @@ def test_upgrades():
         st_empty = get_locker_state(1, db_path=test_db)
         assert st_empty["state"] == "EMPTY" and st_empty["locked"] == 1 and st_empty["current_tracking"] is None
         print("[PASS] Nâng cấp 1: CoreIOT RPC unlockLocker/resetLocker đồng bộ thẳng DB cho Kiosk khi CAM offline.")
+
+        # ----------------------------------------------------------------------
+        # TEST 4: Cảm biến hiện diện (item_present) chặn đóng tủ nếu chưa lấy đồ
+        # ----------------------------------------------------------------------
+        update_locker_state(1, state="OPEN_PICKUP", current_tracking="EMAIL001", locked=0, height_mm=85, item_present=1, db_path=test_db)
+        assert is_bay_physically_occupied(get_locker_state(1, db_path=test_db)) is True
+
+        # Cảm biến YoloUNO báo vẫn còn hàng -> phải chặn đóng
+        bridge._handle_node_sensor({"Locker": {"Height": 8.5, "Ir": 1, "Present": 1, "Latch": 1, "CamHbMs": 500}})
+        assert is_bay_physically_occupied(get_locker_state(1, db_path=test_db)) is True
+
+        # Người dùng nhấc hộp hàng ra -> cảm biến báo Present=0, Height=0 -> mới cho phép đóng
+        bridge._handle_node_sensor({"Locker": {"Height": 0.0, "Ir": 0, "Present": 0, "Latch": 1, "CamHbMs": 500}})
+        assert is_bay_physically_occupied(get_locker_state(1, db_path=test_db)) is False
+        print("[PASS] Bảo vệ chống đóng tủ khi chưa lấy đồ (YoloUNO Present -> DB -> Kiosk) hoạt động chuẩn xác.")
 
         bridge.buffer.close()
         print("\n🎉 TẤT CẢ 3 NÂNG CẤP ĐÃ VƯỢT QUA BÀI TEST TỰ ĐỘNG 100%! 🎉")

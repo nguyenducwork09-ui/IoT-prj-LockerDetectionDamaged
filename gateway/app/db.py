@@ -56,16 +56,21 @@ def init_db(db_path=None):
             locked INTEGER DEFAULT 1,         -- 1: Đang khóa, 0: Đang mở
             box_class TEXT DEFAULT 'EMPTY',   -- EMPTY, BOX_OK, BOX_DAMAGED
             height_mm INTEGER DEFAULT 0,
+            item_present INTEGER DEFAULT 0,   -- 1: Cảm biến phát hiện còn đồ trong tủ, 0: Ngăn trống
             occupied_since TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
 
-    # Đảm bảo cột occupied_since tồn tại nếu DB đã tạo từ trước
-    try:
-        cursor.execute("ALTER TABLE locker_state ADD COLUMN occupied_since TIMESTAMP")
-    except sqlite3.OperationalError:
-        pass  # Đã có cột
+    # Đảm bảo cột occupied_since & item_present tồn tại nếu DB đã tạo từ trước
+    for alter_sql in (
+        "ALTER TABLE locker_state ADD COLUMN occupied_since TIMESTAMP",
+        "ALTER TABLE locker_state ADD COLUMN item_present INTEGER DEFAULT 0",
+    ):
+        try:
+            cursor.execute(alter_sql)
+        except sqlite3.OperationalError:
+            pass  # Đã có cột
 
     # 3. Bảng quản lý phiên cấp OTP
     cursor.execute("""
@@ -124,7 +129,7 @@ def get_locker_state(bay_id=1, db_path=None):
     return dict(row) if row else None
 
 
-def update_locker_state(bay_id=1, state=None, current_tracking=None, locked=None, box_class=None, height_mm=None, occupied_since=None, db_path=None):
+def update_locker_state(bay_id=1, state=None, current_tracking=None, locked=None, box_class=None, height_mm=None, item_present=None, occupied_since=None, db_path=None):
     """Cập nhật trạng thái của tủ."""
     conn = get_connection(db_path)
     updates = []
@@ -139,6 +144,8 @@ def update_locker_state(bay_id=1, state=None, current_tracking=None, locked=None
             updates.append("occupied_since = NULL")
             if current_tracking is None:
                 updates.append("current_tracking = NULL")
+            if item_present is None:
+                updates.append("item_present = 0")
     if current_tracking is not None:
         updates.append("current_tracking = ?")
         params.append(current_tracking)
@@ -151,6 +158,9 @@ def update_locker_state(bay_id=1, state=None, current_tracking=None, locked=None
     if height_mm is not None:
         updates.append("height_mm = ?")
         params.append(height_mm)
+    if item_present is not None:
+        updates.append("item_present = ?")
+        params.append(1 if item_present else 0)
     if occupied_since is not None:
         updates.append("occupied_since = ?")
         params.append(occupied_since)
@@ -162,6 +172,13 @@ def update_locker_state(bay_id=1, state=None, current_tracking=None, locked=None
     conn.execute(query, params)
     conn.commit()
     conn.close()
+
+
+def is_bay_physically_occupied(state_row) -> bool:
+    """Kiểm tra bên trong ngăn tủ còn bưu kiện hay không (cảm biến IR/siêu âm)."""
+    if not state_row:
+        return False
+    return int(state_row.get("item_present") or 0) == 1 or int(state_row.get("height_mm") or 0) > 20
 
 
 def get_order(tracking_code, db_path=None):
