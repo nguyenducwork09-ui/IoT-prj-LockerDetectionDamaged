@@ -153,6 +153,19 @@ def test_upgrades():
         assert is_bay_physically_occupied(get_locker_state(1, db_path=test_db)) is False
         print("[PASS] Bảo vệ chống đóng tủ khi chưa lấy đồ (YoloUNO Present -> DB -> Kiosk) hoạt động chuẩn xác.")
 
+        # ----------------------------------------------------------------------
+        # TEST 5: Mở tủ khẩn cấp (CoreIOT unlockLocker) khi CAM đang EMPTY
+        # ----------------------------------------------------------------------
+        pub_topics = []
+        bridge.local.publish = lambda topic, payload, qos=1, retain=False: pub_topics.append((topic, payload))
+        bridge._handle_lwt("LOCKER_CAM", "online")
+        bridge._handle_cam_state({"state": "EMPTY", "box_class": "EMPTY", "height_cm": 0.0})
+        bridge._on_coreiot_rpc(DEV_LOCKER, 103, "unlockLocker", {"bay": 1})
+        assert ("cmnd/locker_node/Latch", "1") in pub_topics
+        bridge._on_coreiot_rpc(DEV_LOCKER, 104, "resetLocker", {})
+        assert ("cmnd/locker_node/Latch", "0") in pub_topics
+        print("[PASS] Mở tủ khẩn cấp khi CAM ở EMPTY tự kích hoạt dự phòng cmnd/locker_node/Latch=1/0.")
+
         bridge.buffer.close()
         print("\n🎉 TẤT CẢ 3 NÂNG CẤP ĐÃ VƯỢT QUA BÀI TEST TỰ ĐỘNG 100%! 🎉")
     finally:

@@ -547,6 +547,36 @@ def publish_cam_cmd(method: str, params: Optional[dict[str, Any]] = None) -> tup
     return _publish_local_mqtt("local/locker_cam/cmd", payload, f"lệnh {method}")
 
 
+def publish_node_cmd(cmnd: str, value: str = "") -> tuple[bool, str]:
+    """Gửi lệnh bảo trì/dự phòng trực tiếp tới YoloUNO (Tasmota) qua cmnd/locker_node/<cmnd>."""
+    try:
+        import paho.mqtt.client as mqtt
+    except ImportError:
+        return False, "Chưa cài paho-mqtt"
+
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+    except Exception:
+        pass
+
+    host = os.getenv("LOCAL_MQTT_HOST", "127.0.0.1")
+    port = int(os.getenv("LOCAL_MQTT_PORT", "1883"))
+    user = os.getenv("LOCAL_MQTT_USER", "")
+    pwd = os.getenv("LOCAL_MQTT_PASS", "")
+    try:
+        client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id="kiosk_node_pub")
+        if user:
+            client.username_pw_set(user, pwd)
+        client.connect(host, port, keepalive=5)
+        info = client.publish(f"cmnd/locker_node/{cmnd}", str(value), qos=1)
+        info.wait_for_publish(timeout=1.5)
+        client.disconnect()
+        return True, f"Đã gửi cmnd/locker_node/{cmnd}={value}"
+    except Exception as exc:
+        return False, f"Chế độ offline (chưa nối Mosquitto: {exc})"
+
+
 def publish_kiosk_event(event_type: str, meta: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
     """Gửi sự kiện phát sinh tại Kiosk (như OTP_BRUTEFORCE) lên Gateway Bridge qua MQTT LAN."""
     payload = {"event": event_type, "bay": 1, **(meta or {})}

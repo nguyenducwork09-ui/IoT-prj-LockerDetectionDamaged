@@ -43,6 +43,7 @@ from app.ui_theme import (
     fetch_cam_snapshot,
     inject_base_css,
     publish_cam_cmd,
+    publish_node_cmd,
     render_camera_svg,
     render_kpi_card,
     render_topbar,
@@ -576,6 +577,13 @@ def render_dashboard(embedded: bool = False):
                     if st.button("Mở tủ từ xa", key="adm_unlock", width="stretch"):
                         update_locker_state(1, state="OPEN_PICKUP", locked=0)
                         ok_m, msg_m = publish_cam_cmd("unlockLocker", {})
+                        if fsm_state != "OCCUPIED":
+                            # Khi CAM không ở OCCUPIED (VD đang EMPTY/TAMPER), gửi thêm lệnh mở chốt dự phòng thẳng tới YoloUNO
+                            ok_n, msg_n = publish_node_cmd("Latch", "1")
+                            publish_node_cmd("Buzzer", "1,1")
+                            publish_node_cmd("Color", "00FF66")
+                            if ok_n:
+                                msg_m = f"{msg_m} + {msg_n}"
                         log_event("PICKUP", bay_id=1, meta={"tracking_code": locker.get("current_tracking") or "ADMIN", "method": "Admin_Remote"})
                         st.toast(msg_m)
                         st.cache_data.clear()
@@ -597,8 +605,10 @@ def render_dashboard(embedded: bool = False):
                         st.rerun()
                 with b3:
                     if st.button("Reset EMPTY", key="adm_reset", width="stretch"):
-                        update_locker_state(1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0)
+                        update_locker_state(1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, item_present=0)
                         _, msg_m = publish_cam_cmd("resetLocker", {})
+                        publish_node_cmd("Latch", "0")
+                        publish_node_cmd("Color", "00FF00")
                         st.toast(msg_m)
                         st.cache_data.clear()
                         st.rerun()

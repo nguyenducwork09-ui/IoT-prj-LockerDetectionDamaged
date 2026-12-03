@@ -654,6 +654,26 @@ class LockerGatewayBridge:
 
             if not self._device_online.get(DEV_CAM, False) and method in ("unlockLocker", "resetLocker"):
                 self._apply_offline_cam_rpc(device, req_id, method)
+            elif method == "unlockLocker" and self._state.get("state") != "OCCUPIED":
+                # Khi CAM đang online nhưng không ở OCCUPIED (VD EMPTY/TAMPER), bay_fsm_on_unlock() sẽ từ chối ->
+                # gửi kèm lệnh mở chốt dự phòng trực tiếp xuống YoloUNO để nút "Mở tủ khẩn cấp" luôn mở được cửa
+                self.local.publish("cmnd/locker_node/Latch", "1", qos=1)
+                self.local.publish("cmnd/locker_node/Buzzer", "1,1", qos=1)
+                self.local.publish("cmnd/locker_node/Color", "00FF66", qos=1)
+                if locker_db is not None:
+                    locker_db.update_locker_state(1, state="OPEN_PICKUP", locked=0, db_path=self.db_path)
+                    locker_db.log_event_db(
+                        "PICKUP",
+                        bay_id=1,
+                        meta={"tracking_code": "EMERGENCY", "method": "CoreIOT_Emergency_Latch"},
+                        db_path=self.db_path,
+                    )
+                self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "mode": "emergency_latch"})
+                print("[RPC] Mở tủ khẩn cấp (CAM != OCCUPIED): đã gửi Latch=1 trực tiếp tới LOCKER_NODE.")
+            elif method == "resetLocker" and self._state.get("state") == "EMPTY":
+                # Nếu CAM đã ở EMPTY, resetLocker trên CAM không đổi chốt -> gửi thêm Latch=0 khóa chốt lại
+                self.local.publish("cmnd/locker_node/Latch", "0", qos=1)
+                self.local.publish("cmnd/locker_node/Color", "00FF00", qos=1)
             return
 
         if device == DEV_NODE:
