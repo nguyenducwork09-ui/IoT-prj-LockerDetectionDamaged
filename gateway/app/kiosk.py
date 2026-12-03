@@ -20,11 +20,24 @@ from app.db import (
     reset_sample_orders,
     update_locker_state,
 )
-from app.otp import generate_otp, get_otp_lock_status, verify_otp
+from app.notifier import (
+    get_support_contact,
+    send_alert_email,
+    send_async,
+    send_otp_email,
+)
+from app.otp import (
+    generate_otp,
+    get_active_otp_info,
+    get_default_otp_validity_sec,
+    get_otp_lock_status,
+    verify_otp,
+)
 from app.ui_theme import (
     fetch_cam_snapshot,
     inject_base_css,
     publish_cam_cmd,
+    publish_kiosk_event,
     render_kiosk_header,
     render_otp_display,
 )
@@ -113,6 +126,23 @@ def _reset_bay_to_empty() -> None:
     _get_pending_orders.clear()
 
 
+def _format_ttl_vi(seconds: int) -> str:
+    """Định dạng thời gian hiệu lực còn lại của OTP dễ đọc."""
+    sec = max(0, int(seconds))
+    if sec >= 3600:
+        h, rem = divmod(sec, 3600)
+        m = rem // 60
+        return f"{h} giờ {m} phút"
+    m, s = divmod(sec, 60)
+    return f"{m} phút {s} giây" if m > 0 else f"{s} giây"
+
+
+def _otp_signature(info: dict | None) -> tuple | None:
+    if not info:
+        return None
+    return (info.get("created_at"), bool(info.get("is_expired")), bool(info.get("is_locked")))
+
+
 _init_session_state()
 
 state = get_locker_state(1)
@@ -122,6 +152,29 @@ if not state:
 
 fsm_state = state["state"]
 current_tracking = state.get("current_tracking") or ""
+active_otp_info = get_active_otp_info(1)
+rendered_otp_sig = _otp_signature(active_otp_info)
+
+
+# ==============================================================================
+# 0. TỰ ĐỒNG BỘ TRẠNG THÁI TỪ BRIDGE / COREIOT / ADMIN MỖI 2 GIÂY
+# ==============================================================================
+@st.fragment(run_every="2s")
+def _sync_external_db_changes() -> None:
+    latest = get_locker_state(1)
+    if not latest:
+        return
+    latest_otp_sig = _otp_signature(get_active_otp_info(1))
+    if (
+        latest["state"] != fsm_state
+        or (latest.get("current_tracking") or "") != current_tracking
+        or latest_otp_sig != rendered_otp_sig
+    ):
+        _get_pending_orders.clear()
+        st.rerun(scope="app")
+
+
+_sync_external_db_changes()
 
 
 # ==============================================================================
@@ -218,7 +271,7 @@ with tab_pickup:
             )
 
         else:
-            # Tủ đang OCCUPIED -> Màn hình nhập OTP (cô lập bằng @st.fragment để bấm số 0ms lag)
+            # Tủ đang OCCUPIED -> Kiểm tra khóa brute-force & hạn OTP trước khi hiện bàn phím
             is_locked, _ = get_otp_lock_status(1)
             if is_locked:
                 @st.fragment(run_every="1s")
@@ -240,14 +293,61 @@ with tab_pickup:
                     )
 
                 _render_otp_lock_countdown()
+
+            elif active_otp_info and active_otp_info["is_expired"]:
+                hotline, support_email = get_support_contact()
+                st.markdown(
+                    f"""
+                    <div class="alert-banner alert-banner-warn" role="alert">
+                        <div>
+                            <div style="font-size:17px; font-weight:800;">⌛ MÃ OTP ĐÃ HẾT HẠN SỬ DỤNG</div>
+                            <div style="font-size:14px; margin-top:4px;">Mã nhận đơn <b>{current_tracking or 'L1'}</b> đã quá hạn lúc <b>{active_otp_info['expires_at']}</b>.</div>
+                            <div style="font-size:13.5px; margin-top:8px; color:#fef3c7;">
+                                Liên hệ Ban Quản Lý: <b>Hotline {hotline}</b> · Email: <b>{support_email}</b>
+                            </div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                req_c1, req_c2 = st.columns(2, gap="small")
+                with req_c1:
+                    if st.button("📩 YÊU CẦU CẤP LẠI OTP / MỞ TỦ", type="primary", key="btn_req_reissue", width="stretch"):
+                        log_event_db(
+                            "OTP_REISSUE_REQ",
+                            bay_id=1,
+                            meta={
+                                "tracking_code": current_tracking,
+                                "expired_at": active_otp_info["expires_at"],
+                                "alert": "Khách tại Kiosk yêu cầu cấp lại OTP",
+                            },
+                        )
+                        publish_kiosk_event("OTP_REISSUE_REQ", {"tracking_code": current_tracking})
+                        send_async(
+                            send_alert_email,
+                            "OTP_REISSUE_REQ",
+                            current_tracking,
+                            f"Khách hàng đang đứng trước Kiosk yêu cầu cấp lại OTP (mã cũ hết hạn lúc {active_otp_info['expires_at']}).",
+                        )
+                        _set_flash("success", f"Đã gửi yêu cầu tới Ban Quản Lý! Quý khách chờ nhận mã OTP mới qua Email hoặc gọi {hotline}.")
+                        st.rerun()
+                with req_c2:
+                    if st.button("🔄 Kiểm tra mã OTP mới", key="btn_recheck_otp", width="stretch"):
+                        st.rerun()
+
             else:
                 @st.fragment
                 def _render_otp_numpad() -> None:
+                    ttl_hint = (
+                        f"Hiệu lực còn: {_format_ttl_vi(active_otp_info['remaining_seconds'])}"
+                        if active_otp_info
+                        else "Mã OTP đã được gửi qua Email / Thông báo"
+                    )
                     st.markdown(
-                        """
+                        f"""
                         <div style="text-align:center; margin-bottom:14px;">
                             <div style="font-size:16px; font-weight:700; color:#f8fafc;">Nhập mã OTP 6 chữ số để mở tủ</div>
-                            <div style="font-size:13px; color:#94a3b8; margin-top:2px;">Mã OTP đã được gửi đến số điện thoại của người nhận</div>
+                            <div style="font-size:13px; color:#94a3b8; margin-top:2px;">{ttl_hint}</div>
                         </div>
                         """,
                         unsafe_allow_html=True,
@@ -299,7 +399,12 @@ with tab_pickup:
                                 st.rerun(scope="app")
                             elif code == "WRONG":
                                 st.error(f"Mã OTP không chính xác! Bạn còn {extra} lần thử.")
+                            elif code == "EXPIRED":
+                                _set_flash("warning", msg)
+                                st.rerun(scope="app")
                             elif code == "BLOCKED":
+                                publish_kiosk_event("OTP_BRUTEFORCE", {"tracking_code": current_tracking, "failed_attempts": 3})
+                                send_async(send_alert_email, "OTP_BRUTEFORCE", current_tracking, "Khách nhập sai OTP 3 lần liên tiếp tại Kiosk.")
                                 _set_flash("error", f"Đã nhập sai quá 3 lần! Tủ bị tạm khóa trong {extra} giây.")
                                 st.rerun(scope="app")
                             else:
@@ -393,7 +498,7 @@ with tab_deposit:
             with d1:
                 if st.button("XÁC NHẬN HỘP LÀNH (BOX_OK)", type="primary", key="btn_sim_ok", width="stretch"):
                     update_locker_state(1, state="OCCUPIED", current_tracking=code_now, locked=1, box_class="BOX_OK", height_mm=85)
-                    otp_code = generate_otp(1, tracking_code=code_now, validity_seconds=300)
+                    otp_code = generate_otp(1, tracking_code=code_now)
                     st.session_state.last_otp_generated = otp_code
                     st.session_state.qr_status = "MATCH"
                     log_event_db(
@@ -401,7 +506,15 @@ with tab_deposit:
                         bay_id=1,
                         meta={"tracking_code": code_now, "box_class": "BOX_OK", "box_conf": 0.95, "qr_valid": True},
                     )
-                    _set_flash("success", f"Gửi hàng thành công! Đã khóa tủ. Mã OTP người nhận: {otp_code}")
+                    order_info = get_order(code_now) or {}
+                    ok_mail, mail_msg = send_otp_email(
+                        order_info.get("recipient_email"),
+                        code_now,
+                        otp_code,
+                        get_default_otp_validity_sec(),
+                    )
+                    mail_note = f" ({mail_msg})" if ok_mail else ""
+                    _set_flash("success", f"Gửi hàng thành công! Đã khóa tủ. Mã OTP người nhận: {otp_code}{mail_note}")
                     st.rerun()
 
                 if st.button("BÁO SAI MÃ QR (QR_MISMATCH)", key="btn_sim_qr_err", width="stretch"):
@@ -424,10 +537,11 @@ with tab_deposit:
                             bay_id=1,
                             meta={"tracking_code": code_now, "box_class": "BOX_DAMAGED", "box_conf": 0.91, "fragile": True, "alert": "Từ chối hàng dễ vỡ bị móp"},
                         )
+                        send_async(send_alert_email, "DAMAGED", code_now, "Từ chối hàng dễ vỡ bị móp tại Kiosk.")
                         _set_flash("error", "Hàng dễ vỡ bị móp — từ chối nhận hàng (REJECTED)!")
                     else:
                         update_locker_state(1, state="OCCUPIED", current_tracking=code_now, locked=1, box_class="BOX_DAMAGED", height_mm=72)
-                        otp_code = generate_otp(1, tracking_code=code_now, validity_seconds=300)
+                        otp_code = generate_otp(1, tracking_code=code_now)
                         st.session_state.last_otp_generated = otp_code
                         st.session_state.damaged_warning = True
                         st.session_state.qr_status = "MATCH"
@@ -441,6 +555,9 @@ with tab_deposit:
                             bay_id=1,
                             meta={"tracking_code": code_now, "box_class": "BOX_DAMAGED", "box_conf": 0.89, "damaged_warning": True, "qr_valid": True},
                         )
+                        order_info = get_order(code_now) or {}
+                        send_async(send_otp_email, order_info.get("recipient_email"), code_now, otp_code, get_default_otp_validity_sec())
+                        send_async(send_alert_email, "DAMAGED", code_now, "Hộp móp (hàng thường) - đã lưu bằng chứng.")
                         _set_flash("warning", f"Hộp móp (hàng thường): Đã khóa tủ và lưu chứng cứ. Mã OTP: {otp_code}")
                     st.rerun()
 
@@ -514,9 +631,11 @@ with st.expander("🛠️ Bảng điều khiển giả lập & Kết nối Camer
         if st.button("Giả lập tủ có hàng + Cấp OTP", key="admin_sim_occ", width="stretch"):
             tr = "SPX123456"
             update_locker_state(1, state="OCCUPIED", current_tracking=tr, locked=1, box_class="BOX_OK", height_mm=85)
-            otp = generate_otp(1, tracking_code=tr, validity_seconds=300)
+            otp = generate_otp(1, tracking_code=tr)
             st.session_state.last_otp_generated = otp
             log_event_db("DEPOSIT", bay_id=1, meta={"tracking_code": tr, "box_class": "BOX_OK", "box_conf": 0.95, "qr_valid": True})
+            order_info = get_order(tr) or {}
+            send_async(send_otp_email, order_info.get("recipient_email"), tr, otp, get_default_otp_validity_sec())
             st.rerun()
 
         if st.button("Giả lập cảnh báo phá tủ (TAMPER)", key="admin_sim_tamper", width="stretch"):

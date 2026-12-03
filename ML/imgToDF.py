@@ -76,11 +76,14 @@ LABEL_TO_ID = {name: i for i, name in enumerate(LABELS)}
 # Ánh xạ tên thư mục của dataset -> nhãn dự án
 FOLDER_TO_LABEL = {
     "empty": "EMPTY",
+    "empty_shelf": "EMPTY",       # ML/dataset (gen_box_dataset.py)
     "intact": "BOX_OK",
     "ok": "BOX_OK",
     "box_ok": "BOX_OK",
     "damaged": "BOX_DAMAGED",
+    "damage": "BOX_DAMAGED",
     "box_damaged": "BOX_DAMAGED",
+    "box_damage": "BOX_DAMAGED",  # ML/dataset (gen_box_dataset.py)
 }
 
 META_COLS = ["path", "split", "label", "label_id"]

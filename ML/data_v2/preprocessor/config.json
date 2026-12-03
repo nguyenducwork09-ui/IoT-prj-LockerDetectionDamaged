@@ -1,0 +1,14 @@
+{
+  "size": 96,
+  "grayscale": true,
+  "vflip": false,
+  "hmirror": false,
+  "roi": null,
+  "locate": "none",
+  "box_margin": 0.05,
+  "min_box_area": 0.02,
+  "bg_threshold": 40.0,
+  "resize_mode": "stretch",
+  "standardize": "none",
+  "engine": "c"
+}

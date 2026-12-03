@@ -414,7 +414,7 @@ static void handle_roi_post() {
     if (s_server.hasArg("h")) r.h = s_server.arg("h").toInt();
     camera_set_roi(r);
   }
-  tinyml_on_roi_changed();  // ảnh nền TinyML chụp theo ROI cũ -> xóa, cần POST /calib lại
+  tinyml_on_roi_changed();  // TinyML cắt theo ROI mới
   RoiRect saved;
   camera_get_roi(&saved);
   char buf[128];
@@ -614,8 +614,6 @@ static void handle_classify() {
   doc["box_conf"] = r.conf;
   JsonObject probs = doc["probs"].to<JsonObject>();
   for (int k = 0; k < TINYML_N_CLASSES; k++) probs[tinyml_label(k)] = r.probs[k];
-  doc["box_found"] = r.box_found;
-  doc["background"] = tinyml_has_background();
   JsonObject ms = doc["ms"].to<JsonObject>();
   ms["capture"] = r.ms_capture;
   ms["crop"] = r.ms_crop;
@@ -625,7 +623,7 @@ static void handle_classify() {
   s_server.send(200, "application/json", out);
 }
 
-// GET /crop : ảnh 96x96 xám vừa đưa vào CNN – so với ảnh lúc train để biết cắt hộp có đúng không
+// GET /crop : ảnh 96x96 xám vừa đưa vào CNN – so với ảnh lúc train để biết ROI có đúng không
 static void handle_crop() {
   int n = 0;
   const uint8_t *px = tinyml_last_crop(&n);
@@ -643,22 +641,9 @@ static void handle_crop() {
   free(jpg);
 }
 
-// POST /calib : chụp ảnh nền khi ngăn TRỐNG; POST /calib?clear=1 : xóa ảnh nền
-static void handle_calib() {
-  if (s_server.hasArg("clear")) {
-    tinyml_clear_background();
-    s_server.send(200, "application/json", "{\"ok\":true,\"background\":false}");
-  } else if (tinyml_calibrate_background()) {
-    s_server.send(200, "application/json", "{\"ok\":true,\"background\":true}");
-  } else {
-    s_server.send(500, "application/json", "{\"ok\":false}");
-  }
-}
-
 void web_server_init() {
   s_server.on("/classify", HTTP_GET, handle_classify);
   s_server.on("/crop", HTTP_GET, handle_crop);
-  s_server.on("/calib", HTTP_POST, handle_calib);
   s_server.on("/model", HTTP_GET, []() { s_server.send(200, "application/json", tinyml_info_json()); });
   s_server.on("/", HTTP_GET, handle_root);
   s_server.on("/status", HTTP_GET, handle_status);

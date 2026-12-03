@@ -1,0 +1,34 @@
+{
+  "data": "ML\\data_v2",
+  "size": 96,
+  "alpha": 0.35,
+  "dropout": 0.3,
+  "labels": [
+    "EMPTY",
+    "BOX_OK",
+    "BOX_DAMAGED"
+  ],
+  "engine": "c",
+  "preproc_hash": 4220410176,
+  "best_epoch": 27,
+  "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+  "train_args": {
+    "cmd": "train",
+    "data": "ML/data_v2",
+    "out": "ML/model_cnn_v2",
+    "alpha": 0.35,
+    "dropout": 0.3,
+    "batch": 64,
+    "epochs_head": 10,
+    "epochs_ft": 60,
+    "patience": 12,
+    "lr_head": 0.001,
+    "lr_ft": 0.0001,
+    "seed": 0,
+    "allow_cpu": false,
+    "no_export": false,
+    "export_c": null,
+    "float_layers": 2,
+    "deploy": null
+  }
+}

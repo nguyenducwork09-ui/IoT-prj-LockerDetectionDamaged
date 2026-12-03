@@ -41,11 +41,11 @@ def init_db(db_path=None):
         )
     """)
 
-    # Đảm bảo cột recipient_email tồn tại nếu DB đã tạo từ trước
+    # Bổ sung cột recipient_email nếu DB cũ đã tồn tại từ trước
     try:
         cursor.execute("ALTER TABLE orders ADD COLUMN recipient_email TEXT DEFAULT ''")
     except sqlite3.OperationalError:
-        pass  # Đã có cột
+        pass
 
     # 2. Bảng quản lý trạng thái hiện tại của tủ (1 ngăn)
     cursor.execute("""
@@ -137,6 +137,8 @@ def update_locker_state(bay_id=1, state=None, current_tracking=None, locked=None
             updates.append("occupied_since = CURRENT_TIMESTAMP")
         elif state == "EMPTY":
             updates.append("occupied_since = NULL")
+            if current_tracking is None:
+                updates.append("current_tracking = NULL")
     if current_tracking is not None:
         updates.append("current_tracking = ?")
         params.append(current_tracking)
@@ -197,7 +199,7 @@ def add_order(tracking_code, recipient_name, recipient_phone="0900000000", recip
             recipient_phone = excluded.recipient_phone,
             recipient_email = excluded.recipient_email,
             status = 'PENDING'
-    """, (tracking_code.strip().upper(), recipient_name.strip(), recipient_phone.strip(), recipient_email.strip()))
+    """, (tracking_code.strip().upper(), recipient_name.strip(), recipient_phone.strip(), (recipient_email or "").strip()))
     conn.commit()
     conn.close()
 

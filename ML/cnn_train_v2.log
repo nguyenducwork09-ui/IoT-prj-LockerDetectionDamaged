@@ -1,0 +1,108 @@
+Keras 3.12.4 backend=torch | torch 2.11.0+cu128 | GPU: NVIDIA GeForce RTX 3050 6GB Laptop GPU
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796235088.825175    4684 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796235091.829164    4684 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+train 7000 | valid 1500 | ảnh 96x96 xám | class weight {0: 1.0005717552887363, 1: 1.0005717552887363, 2: 0.9988584474885844}
+  [head    ] epoch   1  loss 0.853 acc 0.594 | valid loss 0.452 acc 0.791 F1 0.786 | 120.4s  *
+  [head    ] epoch   2  loss 0.629 acc 0.700 | valid loss 0.421 acc 0.802 F1 0.796 | 17.7s  *
+  [head    ] epoch   3  loss 0.571 acc 0.727 | valid loss 0.400 acc 0.807 F1 0.801 | 16.3s  *
+  [head    ] epoch   4  loss 0.538 acc 0.742 | valid loss 0.379 acc 0.825 F1 0.822 | 11.2s  *
+  [head    ] epoch   5  loss 0.517 acc 0.752 | valid loss 0.421 acc 0.795 F1 0.783 | 10.2s
+  [head    ] epoch   6  loss 0.503 acc 0.759 | valid loss 0.373 acc 0.822 F1 0.819 | 11.3s
+  [head    ] epoch   7  loss 0.491 acc 0.764 | valid loss 0.388 acc 0.821 F1 0.816 | 14.9s
+  [head    ] epoch   8  loss 0.482 acc 0.769 | valid loss 0.376 acc 0.833 F1 0.830 | 13.8s  *
+  [head    ] epoch   9  loss 0.474 acc 0.773 | valid loss 0.386 acc 0.817 F1 0.812 | 14.4s
+  [head    ] epoch  10  loss 0.467 acc 0.776 | valid loss 0.384 acc 0.811 F1 0.807 | 13.4s
+  [finetune] epoch  11  loss 0.442 acc 0.792 | valid loss 0.333 acc 0.839 F1 0.837 | 26.2s  *
+  [finetune] epoch  12  loss 0.410 acc 0.804 | valid loss 0.300 acc 0.862 F1 0.861 | 19.2s  *
+  [finetune] epoch  13  loss 0.392 acc 0.814 | valid loss 0.288 acc 0.867 F1 0.867 | 17.6s  *
+  [finetune] epoch  14  loss 0.379 acc 0.821 | valid loss 0.276 acc 0.874 F1 0.873 | 18.1s  *
+  [finetune] epoch  15  loss 0.366 acc 0.827 | valid loss 0.272 acc 0.879 F1 0.878 | 16.7s  *
+  [finetune] epoch  16  loss 0.356 acc 0.833 | valid loss 0.296 acc 0.860 F1 0.858 | 18.3s
+  [finetune] epoch  17  loss 0.348 acc 0.837 | valid loss 0.256 acc 0.889 F1 0.889 | 18.3s  *
+  [finetune] epoch  18  loss 0.338 acc 0.842 | valid loss 0.235 acc 0.889 F1 0.888 | 18.1s
+  [finetune] epoch  19  loss 0.330 acc 0.847 | valid loss 0.248 acc 0.885 F1 0.884 | 17.6s
+  [finetune] epoch  20  loss 0.323 acc 0.850 | valid loss 0.258 acc 0.883 F1 0.881 | 15.7s
+  [finetune] epoch  21  loss 0.317 acc 0.853 | valid loss 0.234 acc 0.895 F1 0.895 | 12.6s  *
+  [finetune] epoch  22  loss 0.311 acc 0.856 | valid loss 0.231 acc 0.896 F1 0.896 | 15.3s  *
+  [finetune] epoch  23  loss 0.307 acc 0.859 | valid loss 0.216 acc 0.902 F1 0.902 | 23.4s  *
+  [finetune] epoch  24  loss 0.301 acc 0.861 | valid loss 0.226 acc 0.898 F1 0.897 | 23.8s
+  [finetune] epoch  25  loss 0.297 acc 0.864 | valid loss 0.209 acc 0.906 F1 0.906 | 23.4s  *
+  [finetune] epoch  26  loss 0.292 acc 0.866 | valid loss 0.211 acc 0.906 F1 0.906 | 23.4s
+  [finetune] epoch  27  loss 0.288 acc 0.868 | valid loss 0.203 acc 0.913 F1 0.912 | 24.0s  *
+  [finetune] epoch  28  loss 0.284 acc 0.870 | valid loss 0.236 acc 0.899 F1 0.899 | 23.5s
+  [finetune] epoch  29  loss 0.280 acc 0.872 | valid loss 0.224 acc 0.905 F1 0.905 | 23.8s
+  [finetune] epoch  30  loss 0.277 acc 0.874 | valid loss 0.215 acc 0.909 F1 0.908 | 23.6s
+  [finetune] epoch  31  loss 0.274 acc 0.875 | valid loss 0.212 acc 0.908 F1 0.908 | 24.2s
+  [finetune] epoch  32  loss 0.271 acc 0.877 | valid loss 0.212 acc 0.904 F1 0.904 | 23.3s
+  [finetune] epoch  33  loss 0.268 acc 0.879 | valid loss 0.242 acc 0.892 F1 0.891 | 24.1s
+  [finetune] epoch  34  loss 0.265 acc 0.880 | valid loss 0.207 acc 0.911 F1 0.910 | 24.4s
+  [finetune] epoch  35  loss 0.263 acc 0.882 | valid loss 0.218 acc 0.904 F1 0.904 | 24.7s
+  [finetune] epoch  36  loss 0.260 acc 0.883 | valid loss 0.221 acc 0.904 F1 0.904 | 23.2s
+  [finetune] epoch  37  loss 0.258 acc 0.884 | valid loss 0.253 acc 0.895 F1 0.894 | 24.0s
+  [finetune] epoch  38  loss 0.255 acc 0.885 | valid loss 0.225 acc 0.907 F1 0.907 | 20.7s
+  [finetune] epoch  39  loss 0.253 acc 0.887 | valid loss 0.235 acc 0.902 F1 0.901 | 12.2s
+  dừng sớm: 12 epoch không cải thiện F1 valid
+Huấn luyện xong trong 847s, epoch tốt nhất 27 (valid F1 0.912)
+
+[valid (float)] accuracy 0.913  macro-F1 0.913
+   EMPTY        precision 0.994  recall 1.000  f1 0.997  (n=500)
+   BOX_OK       precision 0.849  recall 0.900  f1 0.874  (n=500)
+   BOX_DAMAGED  precision 0.897  recall 0.838  f1 0.867  (n=500)
+   ma trận nhầm lẫn (hàng = thật, cột = đoán): EMPTY  BOX_OK  BOX_DAMAGED
+   EMPTY        [500, 0, 0]
+   BOX_OK       [2, 450, 48]
+   BOX_DAMAGED  [1, 80, 419]
+
+[test (float)] accuracy 0.905  macro-F1 0.905
+   EMPTY        precision 0.992  recall 1.000  f1 0.996  (n=500)
+   BOX_OK       precision 0.833  recall 0.900  f1 0.865  (n=500)
+   BOX_DAMAGED  precision 0.895  recall 0.816  f1 0.854  (n=500)
+   ma trận nhầm lẫn (hàng = thật, cột = đoán): EMPTY  BOX_OK  BOX_DAMAGED
+   EMPTY        [500, 0, 0]
+   BOX_OK       [2, 450, 48]
+   BOX_DAMAGED  [2, 90, 408]
+   mốc so sánh (luôn đoán lớp đông nhất của test): 0.333
+
+Đã lưu: ML\model_cnn_v2\cnn.weights.h5, config.json, metrics.json, history.csv
+
+>>> Export TFLite INT8 (backend TensorFlow):
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796235947.348529   25780 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+I0000 00:00:1796235959.459949   25780 port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+WARNING:tensorflow:TensorFlow GPU support is not available on native Windows for TensorFlow >= 2.11. Even if CUDA/cuDNN are installed, GPU will not be used. Please use WSL2 or the TensorFlow-DirectML plugin.
+fully_quantize: 0, inference_type: 6, input_inference_type: FLOAT32, output_inference_type: FLOAT32
+C:\study\bku\261\IoT\prj\.venv\lib\site-packages\tensorflow\lite\python\interpreter.py:457: UserWarning:     Warning: tf.lite.Interpreter is deprecated and is scheduled for deletion in
+    TF 2.20. Please use the LiteRT interpreter from the ai_edge_litert package.
+    See the [migration guide](https://ai.google.dev/edge/litert/migration)
+    for details.
+    
+  warnings.warn(_INTERPRETER_DELETION_WARNING)
+INFO: Created TensorFlow Lite XNNPACK delegate for CPU.
+  giữ float: DEPTHWISE_CONV_2D  rmse/scale 0.94  box_cnn_1/mobilenetv2_0.35_96_1/expanded_conv_depthwise_relu_1/Relu6;b
+  giữ float: CONV_2D            rmse/scale 0.88  box_cnn_1/mobilenetv2_0.35_96_1/expanded_conv_project_BN_1/batchnorm/a
+fully_quantize: 0, inference_type: 6, input_inference_type: FLOAT32, output_inference_type: FLOAT32
+fully_quantize: 0, inference_type: 6, input_inference_type: FLOAT32, output_inference_type: FLOAT32
+TFLite: 626 KB | input float32 (scale 1 zp 0) | output float32 | float 2 lớp | ops: ADD, CONV_2D, DEPTHWISE_CONV_2D, DEQUANTIZE, FULLY_CONNECTED, MEAN, MUL, QUANTIZE, SOFTMAX
+
+[valid (TFLite INT8)] accuracy 0.905  macro-F1 0.904
+   EMPTY        precision 0.994  recall 1.000  f1 0.997  (n=500)
+   BOX_OK       precision 0.834  recall 0.894  f1 0.863  (n=500)
+   BOX_DAMAGED  precision 0.889  recall 0.820  f1 0.853  (n=500)
+   ma trận nhầm lẫn (hàng = thật, cột = đoán): EMPTY  BOX_OK  BOX_DAMAGED
+   EMPTY        [500, 0, 0]
+   BOX_OK       [2, 447, 51]
+   BOX_DAMAGED  [1, 89, 410]
+
+[test (TFLite INT8)] accuracy 0.905  macro-F1 0.904
+   EMPTY        precision 0.990  recall 1.000  f1 0.995  (n=500)
+   BOX_OK       precision 0.827  recall 0.910  f1 0.867  (n=500)
+   BOX_DAMAGED  precision 0.903  recall 0.804  f1 0.851  (n=500)
+   ma trận nhầm lẫn (hàng = thật, cột = đoán): EMPTY  BOX_OK  BOX_DAMAGED
+   EMPTY        [500, 0, 0]
+   BOX_OK       [2, 455, 43]
+   BOX_DAMAGED  [3, 95, 402]
+
+Đã lưu: ML\model_cnn_v2\box_cnn_int8.tflite, ML\model_cnn_v2\model.meta, ML\model_cnn_v2\cnn_model_data.h

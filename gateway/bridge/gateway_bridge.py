@@ -16,8 +16,10 @@ from typing import Any
 
 # Cho phép chạy trực tiếp từ thư mục gốc repo hoặc từ gateway/bridge/
 _THIS_DIR = Path(__file__).resolve().parent
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
+_GATEWAY_DIR = _THIS_DIR.parent
+for _p in (_THIS_DIR, _GATEWAY_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
@@ -27,29 +29,20 @@ from offline_buffer import OfflineBuffer
 from ota_server import start_ota_server_background
 
 # Đọc QR vận đơn khi CAM gửi NEED_QR (gateway/ai/qr_service.py)
-_AI_DIR = _THIS_DIR.parent / "ai"
+_AI_DIR = _GATEWAY_DIR / "ai"
 if str(_AI_DIR) not in sys.path:
     sys.path.insert(0, str(_AI_DIR))
 from qr_service import QrService
 
-# Đồng bộ DB & OTP cục bộ (gateway/app/db.py, gateway/app/otp.py)
-_GATEWAY_DIR = _THIS_DIR.parent
-if str(_GATEWAY_DIR) not in sys.path:
-    sys.path.insert(0, str(_GATEWAY_DIR))
 try:
-    from app.db import (
-        init_db,
-        get_locker_state,
-        update_locker_state,
-        log_event_db,
-        add_order,
-        get_order,
-    )
-    from app.otp import generate_otp
-    _HAS_APP_DB = True
+    from app import db as locker_db
+    from app import notifier as locker_notifier
+    from app import otp as locker_otp
 except Exception as exc:  # noqa: BLE001
-    print(f"[DB] Không nạp được app.db/app.otp, bỏ qua đồng bộ SQLite: {exc}")
-    _HAS_APP_DB = False
+    print(f"[BRIDGE] Không nạp được app.db/otp/notifier ({exc}) -> chạy không đồng bộ SQLite")
+    locker_db = None
+    locker_notifier = None
+    locker_otp = None
 
 DEV_LOCKER = "LOCKER_01"
 DEV_NODE   = "LOCKER_NODE"
@@ -60,7 +53,9 @@ class LockerGatewayBridge:
     def __init__(
         self,
         start_ota: bool = True,
-        locker_db_path: str | None = None,
+        db_path: str | None = None,
+        evidence_dir: str | None = None,
+        overdue_sec: int | None = None,
     ) -> None:
         load_dotenv()
 
@@ -76,10 +71,14 @@ class LockerGatewayBridge:
         self.ota_host    = os.getenv("OTA_HOST", "0.0.0.0")
         self.ota_port    = int(os.getenv("OTA_PORT", "8000"))
         self.ota_bin_dir = os.getenv("OTA_BIN_DIR", "gateway/ota_bins")
-        self.buffer_db      = os.getenv("OFFLINE_BUFFER_DB", "gateway/offline_buffer.db")
-        self.locker_db_path = locker_db_path or os.getenv("LOCKER_DB_PATH") or None
-        if _HAS_APP_DB:
-            init_db(db_path=self.locker_db_path)
+        self.buffer_db = os.getenv("OFFLINE_BUFFER_DB", "gateway/offline_buffer.db")
+
+        self.db_path = db_path or os.getenv("LOCKER_DB_PATH") or None
+        self.evidence_dir = Path(evidence_dir or os.getenv("QR_EVIDENCE_DIR", "gateway/evidence"))
+        self.overdue_sec = overdue_sec if overdue_sec is not None else int(os.getenv("OVERDUE_THRESHOLD_SEC", "120"))
+
+        if locker_db is not None:
+            locker_db.init_db(self.db_path)
 
         self.start_ota = start_ota
         self._ota_srv = None
@@ -97,11 +96,15 @@ class LockerGatewayBridge:
             "occupied_since": 0,
         }
         self._pending_rpc: dict[int, str] = {}
-        self._cam_ip = ""   # cập nhật từ local/locker_cam/state
+        self._cam_ip = os.getenv("CAM_HOST", "").strip()   # cập nhật từ local/locker_cam/state
+        self._last_unlock_source = ""
+        self._overdue_sent = False
+        self._device_online: dict[str, bool] = {}
 
         self.qr = QrService(
             publish=lambda topic, payload: self.local.publish(topic, payload, qos=1),
-            db_path=self.locker_db_path,
+            db_path=self.db_path,
+            evidence_dir=str(self.evidence_dir),
         )
 
         self.buffer = OfflineBuffer(self.buffer_db)
@@ -179,6 +182,7 @@ class LockerGatewayBridge:
             "local/locker_cam/lwt",
             "local/locker_cam/rpc_resp",
             "local/locker_cam/ota",
+            "local/kiosk/event",
         ):
             client.subscribe(topic, qos=1)
 
@@ -204,29 +208,11 @@ class LockerGatewayBridge:
             return
 
         if topic == "tele/locker_node/LWT":
-            online = raw.lower() == "online"
-            self.coreiot.send_attributes(DEV_NODE, {"online": online})
-            self.coreiot.send_telemetry(DEV_NODE, {"online": online})
-            if not online and _HAS_APP_DB:
-                log_event_db(
-                    "DEVICE_OFFLINE",
-                    bay_id=1,
-                    meta=f"device={DEV_NODE};reason=lwt_offline",
-                    db_path=self.locker_db_path,
-                )
+            self._handle_lwt(DEV_NODE, raw)
             return
 
         if topic == "local/locker_cam/lwt":
-            online = raw.lower() == "online"
-            self.coreiot.send_attributes(DEV_CAM, {"online": online})
-            self.coreiot.send_telemetry(DEV_CAM, {"online": online})
-            if not online and _HAS_APP_DB:
-                log_event_db(
-                    "DEVICE_OFFLINE",
-                    bay_id=1,
-                    meta=f"device={DEV_CAM};reason=lwt_offline",
-                    db_path=self.locker_db_path,
-                )
+            self._handle_lwt(DEV_CAM, raw)
             return
 
         try:
@@ -242,12 +228,12 @@ class LockerGatewayBridge:
         elif topic == "tele/locker_node/ALERT":
             alert_name = str(data.get("alert", ""))
             self.coreiot.send_telemetry(DEV_NODE, {"alert": alert_name})
-            if alert_name == "CAM_HEARTBEAT_LOST" and _HAS_APP_DB:
-                log_event_db(
+            if alert_name == "CAM_HEARTBEAT_LOST" and locker_db is not None:
+                locker_db.log_event_db(
                     "DEVICE_OFFLINE",
                     bay_id=1,
-                    meta=f"device={DEV_CAM};reason=CAM_HEARTBEAT_LOST",
-                    db_path=self.locker_db_path,
+                    meta={"device": DEV_CAM, "reason": "CAM_HEARTBEAT_LOST"},
+                    db_path=self.db_path,
                 )
         elif topic == "local/locker_cam/state":
             self._handle_cam_state(data)
@@ -259,6 +245,32 @@ class LockerGatewayBridge:
             self._handle_cam_rpc_resp(data)
         elif topic == "local/locker_cam/ota":
             self._handle_cam_ota(data)
+        elif topic == "local/kiosk/event":
+            self.coreiot.send_telemetry(DEV_LOCKER, data)
+            ev_name = str(data.get("event", "")).upper()
+            if locker_notifier is not None and ev_name in ("OTP_BRUTEFORCE", "OTP_REISSUE_REQ"):
+                locker_notifier.send_async(
+                    locker_notifier.send_alert_email,
+                    ev_name,
+                    str(data.get("tracking_code", "")),
+                    f"Phát sinh từ Kiosk (Ngăn {data.get('bay', 1)})",
+                )
+
+    def _handle_lwt(self, device_name: str, raw_status: str) -> None:
+        online = raw_status.strip().lower() == "online"
+        status_str = "ONLINE" if online else "OFFLINE"
+        self.coreiot.send_attributes(device_name, {"online": online, "device_status": status_str})
+        self.coreiot.send_telemetry(device_name, {"online": online, "device_status": status_str})
+
+        prev_online = self._device_online.get(device_name)
+        self._device_online[device_name] = online
+        if not online and prev_online is not False and locker_db is not None:
+            locker_db.log_event_db(
+                "DEVICE_OFFLINE",
+                bay_id=1,
+                meta={"device": device_name, "cause": "MQTT LWT Offline"},
+                db_path=self.db_path,
+            )
 
     def _handle_node_sensor(self, data: dict[str, Any]) -> None:
         locker = data.get("Locker")
@@ -340,8 +352,10 @@ class LockerGatewayBridge:
             prev_damaged = bool(self._state.get("damaged_warning", False))
             if fsm_state == "OCCUPIED" and prev_state != "OCCUPIED":
                 self._state["occupied_since"] = now_ms
+                self._overdue_sent = False
             elif fsm_state == "EMPTY":
                 self._state["occupied_since"] = 0
+                self._overdue_sent = False
 
             self._state["state"] = fsm_state
             self._state["occupied"] = fsm_state in ("OCCUPIED", "VERIFYING", "TAMPER")
@@ -358,80 +372,8 @@ class LockerGatewayBridge:
             locker_payload = dict(self._state)
             locker_payload["height_mm"] = int(round(self._state["height_cm"] * 10))
 
-        self._sync_cam_state_to_db(prev_state, prev_damaged, fsm_state, locker_payload)
+        self._sync_app_storage(prev_state, fsm_state, data, locker_payload)
         self.coreiot.send_telemetry(DEV_LOCKER, locker_payload)
-
-    def _sync_cam_state_to_db(
-        self,
-        prev_state: str,
-        prev_damaged: bool,
-        fsm_state: str,
-        locker_payload: dict[str, Any],
-    ) -> None:
-        """Đồng bộ trạng thái từ LOCKER_CAM xuống locker.db, sinh OTP khi có kiện mới và ghi nhật ký sự kiện."""
-        if not _HAS_APP_DB:
-            return
-        try:
-            prev_db = get_locker_state(bay_id=1, db_path=self.locker_db_path) or {}
-            tracking = str(prev_db.get("current_tracking") or "")
-
-            update_locker_state(
-                bay_id=1,
-                state=fsm_state,
-                current_tracking="" if fsm_state == "EMPTY" else None,
-                locked=1 if locker_payload.get("locked") else 0,
-                box_class=str(locker_payload.get("box_class", "UNKNOWN")),
-                height_mm=int(locker_payload.get("height_mm", 0)),
-                db_path=self.locker_db_path,
-            )
-
-            locker_payload["current_tracking"] = "" if fsm_state == "EMPTY" else tracking
-
-            if fsm_state == "OCCUPIED" and prev_state != "OCCUPIED":
-                otp_tracking = tracking or "DEFAULT"
-                otp_code = generate_otp(
-                    bay_id=1,
-                    tracking_code=otp_tracking,
-                    validity_seconds=300,
-                    db_path=self.locker_db_path,
-                )
-                order_row = get_order(otp_tracking, db_path=self.locker_db_path) or {}
-                recipient_email = str(order_row.get("recipient_email") or "")
-                locker_payload["otp_code"] = otp_code
-                locker_payload["current_tracking"] = otp_tracking
-                if recipient_email:
-                    locker_payload["recipient_email"] = recipient_email
-                log_event_db(
-                    "DEPOSIT",
-                    bay_id=1,
-                    meta=f"tracking={otp_tracking};box_class={locker_payload.get('box_class', 'UNKNOWN')};otp={otp_code}",
-                    db_path=self.locker_db_path,
-                )
-            elif fsm_state == "EMPTY" and prev_state in ("OCCUPIED", "OPENING", "TAMPER"):
-                log_event_db(
-                    "PICKUP",
-                    bay_id=1,
-                    meta=f"prev_state={prev_state};tracking={tracking}",
-                    db_path=self.locker_db_path,
-                )
-
-            if fsm_state == "TAMPER" and prev_state != "TAMPER":
-                log_event_db(
-                    "TAMPER",
-                    bay_id=1,
-                    meta=f"prev_state={prev_state};tracking={tracking}",
-                    db_path=self.locker_db_path,
-                )
-
-            if locker_payload.get("damaged_warning") and not prev_damaged:
-                log_event_db(
-                    "DAMAGED",
-                    bay_id=1,
-                    meta=f"state={fsm_state};tracking={tracking or 'DEFAULT'};box_class={locker_payload.get('box_class', 'UNKNOWN')}",
-                    db_path=self.locker_db_path,
-                )
-        except Exception as exc:  # noqa: BLE001
-            print(f"[DB] Lỗi đồng bộ trạng thái CAM -> SQLite: {exc}")
 
     def _handle_cam_ota(self, data: dict[str, Any]) -> None:
         tel: dict[str, Any] = {
@@ -442,6 +384,217 @@ class LockerGatewayBridge:
             tel["fw_error"] = str(data["fw_error"])
         self.coreiot.send_telemetry(DEV_CAM, tel)
         self.coreiot.send_attributes(DEV_CAM, tel)
+
+    def _capture_evidence(self, tag: str) -> str:
+        """Chụp ảnh bằng chứng qua HTTP /capture từ ESP32-CAM nếu kết nối được."""
+        host = (self._cam_ip or "").strip()
+        if not host:
+            return ""
+        url = f"http://{host}/capture?roi=1"
+        try:
+            req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                if resp.status != 200:
+                    return ""
+                jpg = resp.read()
+            if not jpg:
+                return ""
+            self.evidence_dir.mkdir(parents=True, exist_ok=True)
+            img_path = self.evidence_dir / f"{tag}_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
+            img_path.write_bytes(jpg)
+            return str(img_path)
+        except Exception:
+            return ""
+
+    def _sync_app_storage(
+        self,
+        prev_state: str,
+        fsm_state: str,
+        raw_data: dict[str, Any],
+        locker_payload: dict[str, Any],
+    ) -> None:
+        """Đồng bộ trạng thái CAM vào locker.db, tự sinh OTP và ghi Event Recorder."""
+        if locker_db is None:
+            return
+
+        db_state = locker_db.get_locker_state(1, db_path=self.db_path) or {}
+        tracking = str(db_state.get("current_tracking") or "")
+        if tracking:
+            locker_payload["current_tracking"] = tracking
+
+        box_class = str(raw_data.get("box_class", locker_payload.get("box_class", "EMPTY")))
+        box_conf = float(raw_data.get("box_conf", locker_payload.get("box_conf", 0.0)))
+        height_cm = float(locker_payload.get("height_cm", 0.0))
+        height_mm = int(round(height_cm * 10))
+        locked_int = 1 if locker_payload.get("locked", True) else 0
+        damaged_warning = bool(locker_payload.get("damaged_warning", False))
+        fragile = bool(locker_payload.get("fragile", False))
+        qr_valid = locker_payload.get("qr_valid")
+
+        if fsm_state == "EMPTY":
+            locker_db.update_locker_state(
+                1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, db_path=self.db_path
+            )
+        else:
+            locker_db.update_locker_state(
+                1, state=fsm_state, locked=locked_int, box_class=box_class, height_mm=height_mm, db_path=self.db_path
+            )
+
+        if fsm_state == prev_state:
+            return
+
+        if fsm_state == "OCCUPIED":
+            otp_code = ""
+            if locker_otp is not None:
+                otp_code = locker_otp.generate_otp(
+                    1, tracking_code=tracking or "PARCEL_L1", db_path=self.db_path
+                )
+                locker_payload["otp_code"] = otp_code
+                print(f"[BRIDGE->OTP] Đã sinh OTP {otp_code} cho đơn {tracking or 'PARCEL_L1'}")
+                order = locker_db.get_order(tracking, db_path=self.db_path) if tracking else None
+                recipient_email = str((order or {}).get("recipient_email") or "")
+                if recipient_email:
+                    locker_payload["recipient_email"] = recipient_email
+                if locker_notifier is not None:
+                    locker_notifier.send_async(
+                        locker_notifier.send_otp_email,
+                        recipient_email or None,
+                        tracking or "PARCEL_L1",
+                        otp_code,
+                        locker_otp.get_default_otp_validity_sec(),
+                    )
+
+            img = self._capture_evidence("deposit")
+            locker_db.log_event_db(
+                "DEPOSIT",
+                bay_id=1,
+                image_path=img,
+                meta={
+                    "tracking_code": tracking,
+                    "box_class": box_class,
+                    "box_conf": round(box_conf, 3),
+                    "qr_valid": qr_valid,
+                    "damaged_warning": damaged_warning,
+                },
+                db_path=self.db_path,
+            )
+            if damaged_warning:
+                locker_db.log_event_db(
+                    "DAMAGED",
+                    bay_id=1,
+                    image_path=img,
+                    meta={
+                        "tracking_code": tracking,
+                        "box_class": box_class,
+                        "box_conf": round(box_conf, 3),
+                        "damaged_warning": True,
+                        "alert": "Hộp móp (hàng thường - đã lưu bằng chứng)",
+                    },
+                    db_path=self.db_path,
+                )
+                if locker_notifier is not None:
+                    locker_notifier.send_async(
+                        locker_notifier.send_alert_email,
+                        "DAMAGED",
+                        tracking,
+                        "Hộp bị móp (hàng thường - đã khóa tủ và lưu bằng chứng)",
+                    )
+
+        elif fsm_state == "REJECTED" and box_class == "BOX_DAMAGED":
+            img = self._capture_evidence("damaged")
+            locker_db.log_event_db(
+                "DAMAGED",
+                bay_id=1,
+                image_path=img,
+                meta={
+                    "tracking_code": tracking,
+                    "box_class": box_class,
+                    "box_conf": round(box_conf, 3),
+                    "fragile": fragile,
+                    "alert": "Từ chối kiện hàng bị móp méo",
+                },
+                db_path=self.db_path,
+            )
+            if locker_notifier is not None:
+                locker_notifier.send_async(
+                    locker_notifier.send_alert_email,
+                    "DAMAGED",
+                    tracking,
+                    "Từ chối kiện hàng dễ vỡ bị móp méo (REJECTED)",
+                )
+
+        elif fsm_state == "TAMPER":
+            img = self._capture_evidence("tamper")
+            locker_db.log_event_db(
+                "TAMPER",
+                bay_id=1,
+                image_path=img,
+                meta={
+                    "tracking_code": tracking,
+                    "height_cm": height_cm,
+                    "alert": "Mất hàng bất thường khi tủ đang khóa",
+                },
+                db_path=self.db_path,
+            )
+            if locker_notifier is not None:
+                locker_notifier.send_async(
+                    locker_notifier.send_alert_email,
+                    "TAMPER",
+                    tracking,
+                    "Phát hiện mất hàng bất thường khi tủ đang khóa!",
+                )
+
+        elif fsm_state == "EMPTY" and prev_state == "OPEN_PICKUP":
+            if self._last_unlock_source == "CoreIOT_RPC":
+                img = self._capture_evidence("pickup")
+                locker_db.log_event_db(
+                    "PICKUP",
+                    bay_id=1,
+                    image_path=img,
+                    meta={"tracking_code": tracking, "method": "CoreIOT_RPC"},
+                    db_path=self.db_path,
+                )
+                if tracking:
+                    locker_db.update_order_status(tracking, "DELIVERED", db_path=self.db_path)
+            self._last_unlock_source = ""
+
+    def check_overdue(self) -> bool:
+        """Kiểm tra hàng lưu quá hạn và đẩy cờ overdue lên CoreIOT + ghi Event Recorder."""
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            if (
+                self._state.get("state") != "OCCUPIED"
+                or self._state.get("occupied_since", 0) <= 0
+                or self._overdue_sent
+            ):
+                return False
+            elapsed_s = (now_ms - int(self._state["occupied_since"])) / 1000.0
+            if elapsed_s < self.overdue_sec:
+                return False
+            self._overdue_sent = True
+
+        self.coreiot.send_telemetry(DEV_LOCKER, {"overdue": True})
+        if locker_db is not None:
+            st = locker_db.get_locker_state(1, db_path=self.db_path) or {}
+            tracking = st.get("current_tracking") or ""
+            locker_db.log_event_db(
+                "OVERDUE",
+                bay_id=1,
+                meta={
+                    "tracking_code": tracking,
+                    "hours_in_locker": round(elapsed_s / 3600.0, 2),
+                    "threshold_sec": self.overdue_sec,
+                },
+                db_path=self.db_path,
+            )
+            if locker_notifier is not None:
+                locker_notifier.send_async(
+                    locker_notifier.send_alert_email,
+                    "OVERDUE",
+                    tracking,
+                    f"Bưu kiện lưu tủ vượt ngưỡng {self.overdue_sec} giây.",
+                )
+        return True
 
     def _handle_cam_rpc_resp(self, data: dict[str, Any]) -> None:
         req_id = int(data.get("id", 0))
@@ -520,6 +673,50 @@ class LockerGatewayBridge:
         })
         self.local.publish("local/locker_cam/cmd", cmd_payload, qos=1)
 
+    def _apply_offline_cam_rpc(self, device: str, req_id: int, method: str) -> None:
+        """Cập nhật thẳng SQLite & CoreIOT khi nhận RPC điều khiển mà LOCKER_CAM chưa nối phần cứng."""
+        if locker_db is None:
+            return
+        db_st = locker_db.get_locker_state(1, db_path=self.db_path) or {}
+        tracking = str(db_st.get("current_tracking") or "")
+
+        if method == "unlockLocker":
+            locker_db.update_locker_state(1, state="OPEN_PICKUP", locked=0, db_path=self.db_path)
+            locker_db.log_event_db(
+                "PICKUP",
+                bay_id=1,
+                meta={"tracking_code": tracking or "ADMIN", "method": "CoreIOT_RPC"},
+                db_path=self.db_path,
+            )
+            if tracking:
+                locker_db.update_order_status(tracking, "DELIVERED", db_path=self.db_path)
+            self._last_unlock_source = ""
+            with self._lock:
+                self._state["state"] = "OPEN_PICKUP"
+                self._state["locked"] = False
+                self._state["occupied"] = False
+                payload = dict(self._state)
+            if tracking:
+                payload["current_tracking"] = tracking
+            self.coreiot.send_telemetry(DEV_LOCKER, payload)
+            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": "OPEN_PICKUP"})
+            print("[BRIDGE->DB] CAM offline: đã đồng bộ mở tủ (OPEN_PICKUP) xuống Kiosk DB.")
+
+        elif method == "resetLocker":
+            locker_db.update_locker_state(
+                1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, db_path=self.db_path
+            )
+            with self._lock:
+                self._state["state"] = "EMPTY"
+                self._state["locked"] = True
+                self._state["occupied"] = False
+                self._state["occupied_since"] = 0
+                self._overdue_sent = False
+                payload = dict(self._state)
+            self.coreiot.send_telemetry(DEV_LOCKER, payload)
+            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": "EMPTY"})
+            print("[BRIDGE->DB] CAM offline: đã đưa tủ về EMPTY trong Kiosk DB.")
+
     # --- CoreIOT RPC -> LAN MQTT ---
     def _on_coreiot_rpc(
         self,
@@ -551,18 +748,18 @@ class LockerGatewayBridge:
                     device, req_id, {"result": "error", "msg": "missing tracking_code"}
                 )
                 return
-            if not _HAS_APP_DB:
+            if locker_db is None:
                 self.coreiot.send_rpc_response(
                     device, req_id, {"result": "error", "msg": "local db unavailable"}
                 )
                 return
             try:
-                add_order(
+                locker_db.add_order(
                     tracking_code,
                     recipient_name,
                     recipient_phone=recipient_phone,
                     recipient_email=recipient_email,
-                    db_path=self.locker_db_path,
+                    db_path=self.db_path,
                 )
                 self.coreiot.send_rpc_response(
                     device,
@@ -590,10 +787,19 @@ class LockerGatewayBridge:
             "reboot",
         ):
             mapped_method = "unlockLocker" if method == "unlockBay" else method
+            if mapped_method == "unlockLocker":
+                self._last_unlock_source = "CoreIOT_RPC"
+            elif mapped_method == "reserveLocker" and locker_db is not None and params.get("tracking_code"):
+                locker_db.update_locker_state(
+                    1, current_tracking=str(params["tracking_code"]).strip().upper(), db_path=self.db_path
+                )
             with self._lock:
                 self._pending_rpc[req_id] = device
             cmd_payload = json.dumps({"method": mapped_method, "params": params, "id": req_id})
             self.local.publish("local/locker_cam/cmd", cmd_payload, qos=1)
+
+            if not self._device_online.get(DEV_CAM, False) and method in ("unlockLocker", "resetLocker"):
+                self._apply_offline_cam_rpc(device, req_id, method)
             return
 
         if device == DEV_NODE:
@@ -634,7 +840,8 @@ def main() -> None:
     bridge.start()
     try:
         while True:
-            time.sleep(1)
+            bridge.check_overdue()
+            time.sleep(5)
     except KeyboardInterrupt:
         bridge.stop()
 
