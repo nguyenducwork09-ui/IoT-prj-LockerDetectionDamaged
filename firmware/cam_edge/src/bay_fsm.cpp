@@ -47,39 +47,53 @@ static void save_state_nvs() {
   prefs.end();
 }
 
+static uint32_t state_led_color(LockerState st) {
+  switch (st) {
+    case LockerState::EMPTY:        return 0x00FF00;  // Xanh lá
+    case LockerState::OPEN_DEPOSIT: return 0x0066FF;  // Xanh dương
+    case LockerState::VERIFYING:    return 0xFFFFFF;  // Trắng chiếu sáng lòng tủ khi chụp
+    case LockerState::OCCUPIED:     return 0xFF0000;  // Đỏ
+    case LockerState::REJECTED:     return 0xFFAA00;  // Vàng cam
+    case LockerState::OPEN_PICKUP:  return 0x00FF66;  // Xanh lá sáng
+    case LockerState::TAMPER:       return 0xFF0000;  // Đỏ
+  }
+  return 0x00FF00;
+}
+
 // Phát lệnh chấp hành (chốt, LED, còi) sang YoloUNO qua ESP-NOW theo bảng Mục 4.2 đặc tả
 static void apply_state_actuators(LockerState st) {
+  const uint32_t rgb = state_led_color(st);
   switch (st) {
     case LockerState::EMPTY:
       espnow_link_latch(false);         // Khóa
-      espnow_link_led(0x00FF00);        // Xanh lá
+      espnow_link_led(rgb);
       break;
     case LockerState::OPEN_DEPOSIT:
       espnow_link_latch(true);          // Mở cửa
-      espnow_link_led(0x0066FF);        // Xanh dương
+      espnow_link_led(rgb);
       espnow_link_buzzer(1);            // 1 tiếng bíp
       break;
     case LockerState::VERIFYING:
-      espnow_link_led(0xFFFFFF);        // Trắng chiếu sáng lòng tủ khi chụp
+      espnow_link_led(rgb);             // Trắng chiếu sáng lòng tủ khi chụp
       break;
     case LockerState::OCCUPIED:
       espnow_link_latch(false);         // Khóa
-      espnow_link_led(0xFF0000);        // Đỏ
+      espnow_link_led(rgb);
       espnow_link_buzzer(2);            // 2 tiếng ngắn
       break;
     case LockerState::REJECTED:
       espnow_link_latch(true);          // Mở cửa cho lấy lại
-      espnow_link_led(0xFFAA00);        // Vàng cam
+      espnow_link_led(rgb);
       espnow_link_buzzer(3);            // 3 tiếng cảnh báo
       break;
     case LockerState::OPEN_PICKUP:
       espnow_link_latch(true);          // Mở cửa
-      espnow_link_led(0x00FF66);        // Xanh lá sáng
+      espnow_link_led(rgb);
       espnow_link_buzzer(1);            // 1 tiếng
       break;
     case LockerState::TAMPER:
       espnow_link_latch(false);         // Giữ khóa
-      espnow_link_led(0xFF0000);        // Đỏ
+      espnow_link_led(rgb);
       espnow_link_buzzer(5);            // Còi báo động
       break;
   }

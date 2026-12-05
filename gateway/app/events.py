@@ -137,9 +137,12 @@ def get_events(
     for r in rows:
         item = dict(r)
         try:
-            item["meta"] = json.loads(item["meta_json"]) if item["meta_json"] else {}
+            parsed = json.loads(item["meta_json"]) if item["meta_json"] else {}
         except Exception:
-            item["meta"] = {}
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {"raw": str(parsed)} if parsed else {}
+        item["meta"] = parsed
         events.append(item)
     return events
 
@@ -485,7 +488,7 @@ def render_dashboard(embedded: bool = False):
             visible_events = filtered_events[:visible_limit]
             for ev in visible_events:
                 info = EVENT_TYPES.get(ev["event_type"], {"label": ev["event_type"], "pill": "pill-neutral"})
-                meta = ev["meta"]
+                meta = ev["meta"] if isinstance(ev.get("meta"), dict) else {}
                 tracking = meta.get("tracking_code") or meta.get("expected") or ""
                 plate_html = f'<span class="code-plate-sm">{html.escape(str(tracking))}</span>' if tracking else ""
                 summary_html = _format_event_summary(ev["event_type"], meta)

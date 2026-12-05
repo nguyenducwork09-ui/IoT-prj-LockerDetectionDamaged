@@ -54,15 +54,23 @@ class QrService:
         db_path: Optional[str] = None,
         evidence_dir: Optional[str] = None,
         deadline_s: float = 5.0,
+        skip_qr: Optional[bool] = None,
     ) -> None:
         self.publish = publish
         self.cam_host = cam_host or os.getenv("CAM_HOST", "")          # ghi đè IP CAM nếu cần
         self.db_path = db_path or os.getenv("LOCKER_DB_PATH") or None    # None -> gateway/app/locker.db
         self.evidence_dir = Path(evidence_dir or os.getenv("QR_EVIDENCE_DIR", "gateway/evidence"))
         self.deadline_s = deadline_s
+        self.skip_qr = (
+            skip_qr
+            if skip_qr is not None
+            else (os.getenv("QR_SKIP", "1").strip().lower() not in ("0", "false", "no", "off"))
+        )
         self._lock = threading.Lock()
         self._done_seq: set[int] = set()
-        if qr_reader is None:
+        if self.skip_qr:
+            print("[QR] Đang bỏ qua kiểm tra QR (QR_SKIP=1) -> chỉ dựa vào TinyML (UNVERIFIED)")
+        elif qr_reader is None:
             print(f"[QR] Không nạp được qr_reader ({_QR_IMPORT_ERR}) -> mọi yêu cầu trả UNVERIFIED")
         else:
             print(f"[QR] Sẵn sàng, bộ giải mã: {qr_reader.backend()}")
@@ -130,6 +138,11 @@ class QrService:
         seq = int(event.get("seq", 0))
         host = self._cam_host(event, cam_ip)
         expected = self._expected_code(bay)
+
+        if self.skip_qr:
+            print(f"[QR] seq={seq} ngăn {bay}: bỏ qua QR (QR_SKIP=1) -> UNVERIFIED")
+            self._reply(bay, "UNVERIFIED", expected)
+            return
 
         if qr_reader is None or not host:
             print(f"[QR] seq={seq}: thiếu qr_reader hoặc IP CAM -> UNVERIFIED")

@@ -17,6 +17,13 @@ static const char *NVS_NS = "locker_cam";
 static WebServer s_server(80);
 static bool s_pending_restart = false;
 static uint32_t s_restart_at_ms = 0;
+static volatile bool s_capture_led_active = false;
+static uint32_t s_capture_led_until_ms = 0;
+static constexpr uint32_t CAPTURE_LED_HOLD_MS = 3000;
+
+bool web_server_capture_led_active() {
+  return s_capture_led_active;
+}
 
 bool wifi_load_credentials(String &ssid, String &pass) {
   Preferences prefs;
@@ -362,7 +369,16 @@ static void handle_capture() {
     s_server.send(503, "text/plain", "Camera not ready");
     return;
   }
-  bool use_roi = s_server.hasArg("roi") && s_server.arg("roi") == "1";
+  const bool use_roi = s_server.hasArg("roi") && s_server.arg("roi") == "1";
+  const bool want_led = !(s_server.hasArg("led") && s_server.arg("led") == "0");
+  if (want_led) {
+    const bool was_active = s_capture_led_active;
+    s_capture_led_until_ms = millis() + CAPTURE_LED_HOLD_MS;
+    s_capture_led_active = true;
+    if (!was_active) {
+      vTaskDelay(pdMS_TO_TICKS(150));  // Chờ task_led bật LED trắng trên CAM và ổn định phơi sáng
+    }
+  }
   uint8_t *jpg_buf = nullptr;
   size_t   jpg_len = 0;
   if (!camera_capture_jpeg(use_roi, &jpg_buf, &jpg_len) || !jpg_buf || jpg_len == 0) {
@@ -644,6 +660,9 @@ void web_server_init() {
 
 void web_server_loop() {
   s_server.handleClient();
+  if (s_capture_led_active && static_cast<int32_t>(millis() - s_capture_led_until_ms) >= 0) {
+    s_capture_led_active = false;
+  }
   if (s_pending_restart && static_cast<int32_t>(millis() - s_restart_at_ms) >= 0) {
     s_pending_restart = false;
     ESP.restart();

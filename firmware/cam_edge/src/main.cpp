@@ -102,6 +102,13 @@ static void task_led(void *arg) {
   bool blink = false;
 
   for (;;) {
+    if (web_server_capture_led_active()) {
+      digitalWrite(LED_BUILTIN_PIN, HIGH);
+      set_rgb(255, 255, 255);  // Bật sáng trắng LED RGB trên CAM khi chụp dataset
+      vTaskDelay(pdMS_TO_TICKS(60));
+      continue;
+    }
+
     blink = !blink;
     SystemMode mode = s_sys_mode;
     if (!camera_is_ready() && mode == SystemMode::STA_READY) {
@@ -117,12 +124,12 @@ static void task_led(void *arg) {
       case SystemMode::AP_SETUP:
         digitalWrite(LED_BUILTIN_PIN, blink ? HIGH : LOW);
         set_rgb(0, 0, blink ? 30 : 5);               // Xanh dương nhấp nháy
-        vTaskDelay(pdMS_TO_TICKS(500));
+        vTaskDelay(pdMS_TO_TICKS(100));
         break;
       case SystemMode::STA_READY:
         digitalWrite(LED_BUILTIN_PIN, HIGH);         // LED đơn sáng cố định
         set_rgb(0, 25, 0);                           // Xanh lá cố định
-        vTaskDelay(pdMS_TO_TICKS(500));
+        vTaskDelay(pdMS_TO_TICKS(100));
         break;
       case SystemMode::CAM_ERROR:
         digitalWrite(LED_BUILTIN_PIN, blink ? HIGH : LOW);
