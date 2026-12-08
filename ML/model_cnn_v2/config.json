@@ -10,7 +10,7 @@
   ],
   "engine": "c",
   "preproc_hash": 4220410176,
-  "best_epoch": 27,
+  "best_epoch": 31,
   "gpu": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
   "train_args": {
     "cmd": "train",

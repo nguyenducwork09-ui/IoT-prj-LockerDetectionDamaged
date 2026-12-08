@@ -74,6 +74,7 @@ def main() -> None:
     ap.add_argument("--images", default=None, help="thư mục ảnh thật <lớp>/*.jpg")
     ap.add_argument("--meta", default="ML/dataset/metadata.csv")
     ap.add_argument("--angles", default="0,15,30,45")
+    ap.add_argument("--split", default="test", help="split của --data để đánh giá: test hoặc valid")
     a = ap.parse_args()
 
     from cnnModel import load_split
@@ -97,17 +98,24 @@ def main() -> None:
                 print(f"  SAI: {path}  thật {LABELS[yt]} -> đoán {LABELS[yp]}")
         return
 
-    X, y = load_split(data, "test")
-    print(f"Tập test: {len(X)} ảnh | model {mdir / 'box_cnn_int8.tflite'}\n")
+    X, y = load_split(data, a.split)
+    print(f"Tập {a.split}: {len(X)} ảnh | model {mdir / 'box_cnn_int8.tflite'}\n")
     print("1) Xoay thêm cả ảnh (mô phỏng camera/hộp nghiêng trong mặt phẳng ảnh):")
     for ang in (float(v) for v in a.angles.split(",")):
         report(f"   xoay {ang:>4.0f}°", y, predict(rotate(X, ang)).argmax(1), labels)
 
+    import pandas as pd
+    paths = pd.read_parquet(data / f"{a.split}.parquet", columns=["path"]).path
+    p0 = predict(X).argmax(1)
+    for path, yt, yp in zip(paths, y, p0):
+        if yt != yp:
+            print(f"   SAI (0°): {path}  thật {LABELS[yt]} -> đoán {LABELS[yp]}")
+
     meta_path = Path(a.meta)
-    if meta_path.exists():
-        import pandas as pd
-        df = pd.read_parquet(data / "test.parquet", columns=["path"])
-        meta = pd.read_csv(meta_path)
+    meta = pd.read_csv(meta_path) if meta_path.exists() else None
+    # chỉ dataset tổng hợp cũ mới có góc xoay hộp (cột filepath, box_yaw_deg)
+    if meta is not None and {"filepath", "box_yaw_deg"} <= set(meta.columns):
+        df = pd.DataFrame({"path": paths})
         meta["key"] = meta.filepath.str.replace("\\", "/")
         key = df.path.str.replace("\\", "/").str.split("dataset/").str[-1]
         yaw = key.map(dict(zip(meta.key, meta.box_yaw_deg)))

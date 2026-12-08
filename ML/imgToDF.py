@@ -626,15 +626,39 @@ def preview(sources: Sequence[ImageSource], conv: ImageToDataFrame, out: str | P
 
 
 # --------------------------------------------------------------------------- dataset dạng thư mục
-def scan_folder_dataset(root: str | Path) -> pd.DataFrame:
+def _manifest_paths(root: Path, manifest: str | None) -> set[str] | None:
+    """Tập đường dẫn (tương đối root, chữ thường, dấu /) được phép dùng, đọc từ cột `path` của manifest.
+
+    manifest = "auto": dùng <root>/metadata.csv nếu có; "none": quét mọi ảnh; còn lại: đường dẫn file CSV.
+    Cần thiết khi chép dataset mới đè lên thư mục cũ: ảnh cũ còn sót (và trên Windows box_ok/BOX_OK
+    là CÙNG một thư mục) sẽ bị bỏ qua thay vì trộn vào tập train.
+    """
+    if manifest in (None, "none"):
+        return None
+    path = root / "metadata.csv" if manifest == "auto" else Path(manifest)
+    if not path.is_file():
+        if manifest == "auto":
+            return None
+        raise FileNotFoundError(f"Không thấy manifest {path}")
+    col = pd.read_csv(path, usecols=["path"])["path"].astype(str)
+    return {s.replace("\\", "/").lower() for s in col}
+
+
+def scan_folder_dataset(root: str | Path, manifest: str | None = "auto") -> pd.DataFrame:
     """Quét dataset dạng <root>/<split>/<class>/*.jpg (Roboflow folder, hoặc collect_dataset.py).
 
     Nếu không có cấp split (<root>/<class>/*.jpg) thì split = "train".
+    Nếu có manifest (mặc định <root>/metadata.csv) thì chỉ lấy ảnh có tên trong đó.
     """
     root = Path(root)
+    allowed = _manifest_paths(root, manifest)
     records = []
+    skipped = 0
     for p in sorted(root.rglob("*")):
         if p.suffix.lower() not in IMG_EXTS or not p.is_file():
+            continue
+        if allowed is not None and p.relative_to(root).as_posix().lower() not in allowed:
+            skipped += 1
             continue
         parts = p.relative_to(root).parts
         if len(parts) >= 3:
@@ -646,6 +670,11 @@ def scan_folder_dataset(root: str | Path) -> pd.DataFrame:
         label = FOLDER_TO_LABEL.get(cls_name.lower(), cls_name.upper())
         records.append({"path": str(p), "split": split.lower(), "label": label,
                         "label_id": LABEL_TO_ID.get(label, -1)})
+    if allowed is not None:
+        print(f"manifest: dùng {len(records)}/{len(allowed)} ảnh trong metadata, "
+              f"bỏ qua {skipped} ảnh không có tên trong metadata", flush=True)
+        if len(records) < len(allowed):
+            print(f"  CẢNH BÁO: thiếu {len(allowed) - len(records)} ảnh có trong metadata", flush=True)
     if not records:
         raise FileNotFoundError(f"Không tìm thấy ảnh trong {root}")
     df = pd.DataFrame(records, columns=META_COLS)
@@ -669,11 +698,16 @@ def load_df(path: str | Path) -> pd.DataFrame:
 
 
 def build_dataset(root: str | Path, out_dir: str | Path, cfg: PreprocessConfig,
-                  fit_split: str = "train", background: ImageSource | None = None) -> dict[str, pd.DataFrame]:
+                  fit_split: str = "train", background: ImageSource | None = None,
+                  manifest: str | None = "auto") -> dict[str, pd.DataFrame]:
     """Quét thư mục -> định vị hộp -> fit chuẩn hóa trên `fit_split` -> transform mọi split -> lưu file."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    meta = scan_folder_dataset(root)
+    meta = scan_folder_dataset(root, manifest)
+    bad = meta[meta["label_id"] < 0]
+    if len(bad):
+        raise ValueError(f"Thư mục lớp không ánh xạ được nhãn: {sorted(bad['label'].unique())} "
+                         f"-> thêm vào FOLDER_TO_LABEL")
     if fit_split not in set(meta["split"]):
         raise ValueError(f"Không có split '{fit_split}' để fit; các split: {sorted(meta['split'].unique())}")
 
@@ -827,6 +861,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     b.add_argument("root")
     b.add_argument("-o", "--out", default="MLP/data")
     b.add_argument("--fit-split", default="train")
+    b.add_argument("--manifest", default="auto",
+                   help="auto = chỉ dùng ảnh liệt kê trong <root>/metadata.csv nếu có; none = quét mọi ảnh; "
+                        "hoặc đường dẫn CSV có cột path (tương đối root)")
     add_cfg_args(b)
 
     v = sub.add_parser("preview", help="vẽ khung hộp phát hiện được lên ảnh để kiểm tra")
@@ -848,7 +885,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     a = ap.parse_args(argv)
     if a.cmd == "build":
-        build_dataset(a.root, a.out, _cfg_from_args(a), a.fit_split, a.background)
+        build_dataset(a.root, a.out, _cfg_from_args(a), a.fit_split, a.background, a.manifest)
     elif a.cmd == "preview":
         conv = ImageToDataFrame(_cfg_from_args(a))
         if a.background:
