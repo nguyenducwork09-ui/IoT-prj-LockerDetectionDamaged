@@ -19,6 +19,8 @@ struct TinymlResult {
 bool tinyml_init();                   // gọi sau camera_init()
 bool tinyml_ready();
 bool tinyml_classify(TinymlResult *r);
+bool tinyml_classify_on_ai_core(TinymlResult *r, uint32_t timeout_ms = 8000);
+void tinyml_service_web_request();
 const char *tinyml_label(int cls);
 void tinyml_on_roi_changed();         // ROI đổi (web /roi) -> cập nhật vùng cắt
 

@@ -12,6 +12,7 @@
 #include "espnow_link.h"
 #include "camera.h"
 #include "mqtt_link.h"
+#include "ota.h"
 #include "tinyml.h"
 #include "web_server.h"
 
@@ -49,6 +50,7 @@ static void start_ap_setup() {
     WiFi.disconnect(false);
   }
   WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
   WiFi.softAP("LOCKER_CAM_SETUP", nullptr, ESPNOW_CHANNEL);  // Kênh AP = kênh ESP-NOW khi chưa nối router
   s_sys_mode = SystemMode::AP_SETUP;
   Serial.printf("[WIFI] AP \"LOCKER_CAM_SETUP\" (no password) -> Open http://%s/wifi\n",
@@ -73,6 +75,8 @@ static void connect_wifi_or_ap() {
 
   if (s_sta_configured) {
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
     WiFi.begin(s_sta_ssid.c_str(), s_sta_pass.c_str());
     Serial.printf("[WIFI] Connecting to \"%s\"", s_sta_ssid.c_str());
 
@@ -140,6 +144,24 @@ static void task_led(void *arg) {
   }
 }
 
+
+// [OTA DEMO] Task LED nhấp nháy để kiểm chứng cập nhật firmware OTA.
+// Khi demo OTA: bỏ comment hàm này và dòng xTaskCreatePinnedToCore(task_led_ota_demo, ...)
+// trong setup(), đồng thời comment dòng tạo task_led để tránh tranh chấp LED.
+static void task_led_ota_demo(void *arg) {
+  (void)arg;
+  pinMode(LED_BUILTIN_PIN, OUTPUT);
+  bool on = false;
+
+  for (;;) {
+    on = !on;
+    digitalWrite(LED_BUILTIN_PIN, on ? HIGH : LOW);
+    set_rgb(on ? 40 : 0, 0, on ? 40 : 0);  // Nhấp nháy LED đơn + LED RGB màu tím
+    vTaskDelay(pdMS_TO_TICKS(250));
+  }
+}
+
+
 static void task_web(void *arg) {
   (void)arg;
   for (;;) {
@@ -150,6 +172,7 @@ static void task_web(void *arg) {
 
 static void task_net(void *arg) {
   (void)arg;
+  uint32_t sta_fail_ticks = 0;
   uint32_t ap_retry_ticks = 0;
   uint32_t last_wifi_ms   = 0;
   for (;;) {
@@ -160,30 +183,46 @@ static void task_net(void *arg) {
       last_wifi_ms = now;
       if (s_sta_configured) {
         if (WiFi.status() == WL_CONNECTED) {
-          // Nếu trước đó đang phát AP tạm (do lúc bật nguồn Router chưa lên), tắt AP khi đã vào lại được LAN
+          sta_fail_ticks = 0;
+          ap_retry_ticks = 0;
+          // Nếu trước đó đang phát AP tạm (do mất Router/Hotspot), tắt AP khi đã vào lại được LAN
           if (WiFi.getMode() == WIFI_AP_STA) {
             WiFi.softAPdisconnect(true);
             WiFi.mode(WIFI_STA);
+            WiFi.setSleep(false);
+            WiFi.setAutoReconnect(true);
             Serial.printf("[WIFI] Router restored! Switched to STA, IP: %s\n",
                           WiFi.localIP().toString().c_str());
           }
           s_sys_mode = SystemMode::STA_READY;
         } else if (WiFi.getMode() == WIFI_STA) {
+          sta_fail_ticks++;
           s_sys_mode = SystemMode::WIFI_CONNECTING;
-          Serial.println("[WIFI] Disconnected, reconnecting...");
-          WiFi.reconnect();
+          if (sta_fail_ticks <= 2) {
+            // Thử nối lại nhanh 2 lần (~10s) phòng mạng chập chờn ngắn
+            Serial.printf("[WIFI] Disconnected, reconnecting (%lu/2)...\n", (unsigned long)sta_fail_ticks);
+            WiFi.reconnect();
+          } else {
+            // Mất Router/Hotspot lâu -> dừng scan nhảy kênh, chuyển về AP ở kênh cố định ESPNOW_CHANNEL
+            // để ESP-NOW với YoloUNO tiếp tục hoạt động ổn định
+            sta_fail_ticks = 0;
+            ap_retry_ticks = 0;
+            Serial.println("[WIFI] Router lost -> switching to AP_STA on fixed ESPNOW_CHANNEL");
+            start_ap_setup();
+          }
         } else if (WiFi.getMode() == WIFI_AP_STA && WiFi.softAPgetStationNum() == 0) {
-          // Đang ở AP tạm nhưng đã có lưu Wi-Fi trong NVS (và không có ai đang vào AP cấu hình) -> mỗi 20s thử nối lại Router
+          // Đang ở AP tạm (kênh cố định cho ESP-NOW): mỗi 30s thử dò lại Router 1 lần (không auto-reconnect)
           ap_retry_ticks++;
-          if (ap_retry_ticks >= 4) {
+          if (ap_retry_ticks >= 6) {
             ap_retry_ticks = 0;
             Serial.printf("[WIFI] Retrying saved Wi-Fi \"%s\" while in AP_STA...\n", s_sta_ssid.c_str());
+            WiFi.setAutoReconnect(false);
             WiFi.begin(s_sta_ssid.c_str(), s_sta_pass.c_str());
           }
         }
       }
     }
-    // TODO: ota_loop()
+    ota_loop();
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
@@ -251,8 +290,9 @@ static void task_fsm_ai(void *arg) {
       }
       bay_fsm_on_node_status(pkt.present, pkt.changed, pkt.height_mm);
     }
-    run_ai_if_verifying();  // TinyML -> bay_fsm_on_ai_result()
-    vTaskDelay(pdMS_TO_TICKS(100));
+    run_ai_if_verifying();         // TinyML -> bay_fsm_on_ai_result()
+    tinyml_service_web_request();  // Xử lý yêu cầu /classify từ web ngay trên Core 1
+    vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
 
@@ -292,7 +332,9 @@ void setup() {
                 ESP.getFreePsram());
 
   // Tạo task LED sớm để báo trạng thái ngay cả trong lúc đang kết nối Wi-Fi
-  xTaskCreatePinnedToCore(task_led, "task_led", 2048, nullptr, 1, nullptr, 0);
+  //xTaskCreatePinnedToCore(task_led, "task_led", 2048, nullptr, 1, nullptr, 0);
+  // [OTA DEMO] Comment dòng task_led ở trên và bỏ comment dòng dưới để demo OTA LED nhấp nháy:
+  xTaskCreatePinnedToCore(task_led_ota_demo, "task_led_ota", 2048, nullptr, 1, nullptr, 0);
 
   connect_wifi_or_ap();
   espnow_link_init();  // Bật ESP-NOW ngay sau khi Wi-Fi sẵn sàng, không phụ thuộc có nối được router hay không
@@ -300,11 +342,12 @@ void setup() {
     Serial.println("[ML] TinyML lỗi -> /classify trả 503, FSM chỉ nhận kết quả AI qua MQTT/web");
   }
   bay_fsm_init();
+  ota_init();
   mqtt_link_init();
   web_server_init();
 
-  xTaskCreatePinnedToCore(task_web,    "task_web",    8192, nullptr, 2, nullptr, 0);
-  xTaskCreatePinnedToCore(task_net,    "task_net",    6144, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(task_web,    "task_web",    8192, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(task_net,    "task_net",    8192, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(task_button, "task_button", 2048, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(task_fsm_ai, "task_fsm_ai", 8192, nullptr, 2, nullptr, 1);
 

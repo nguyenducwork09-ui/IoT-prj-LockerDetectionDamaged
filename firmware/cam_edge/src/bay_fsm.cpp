@@ -10,6 +10,7 @@
 static const char *NVS_FSM_NS = "locker_fsm";
 static constexpr uint32_t DEPOSIT_TIMEOUT_MS = 60000;
 static constexpr float    AI_CONF_THRESHOLD  = 0.70f;
+static constexpr bool     QR_CHECK_ENABLED   = false;  // Đã tắt kiểm tra QR: chỉ dựa vào TinyML (đổi true để bật lại)
 // VERIFYING (req Mục 4.2–4.3): khóa tủ khi hộp lành (conf ≥ 0.7) VÀ QR hợp lệ
 static constexpr uint32_t QR_WAIT_MS           = 6000;   // Gateway đọc QR tối đa 5 s (+1 s mạng)
 static constexpr uint8_t  QR_MAX_FAIL          = 2;      // QR sai QUÁ 2 lần -> REJECTED
@@ -33,6 +34,11 @@ static uint32_t s_qr_req_ms        = 0;      // thời điểm gửi yêu cầu 
 
 // Yêu cầu Gateway đọc QR: tăng seq, mqtt_link (task_net) thấy seq mới sẽ phát NEED_QR
 static void request_qr(uint32_t now_ms) {
+  if (!QR_CHECK_ENABLED) {
+    s_snap.qr_status = QrStatus::UNVERIFIED;
+    s_qr_req_ms = now_ms;
+    return;
+  }
   s_snap.qr_status = QrStatus::PENDING;
   s_snap.qr_seq++;
   s_qr_req_ms = now_ms;
@@ -141,7 +147,7 @@ static void try_decide(uint32_t now_ms) {
     return;
   }
   // Còn lại phải có kết quả QR: VALID, hoặc UNVERIFIED (mất Gateway -> chỉ dựa vào TinyML, req Mục 4.2)
-  if (s_snap.qr_status != QrStatus::VALID && s_snap.qr_status != QrStatus::UNVERIFIED) return;
+  if (QR_CHECK_ENABLED && s_snap.qr_status != QrStatus::VALID && s_snap.qr_status != QrStatus::UNVERIFIED) return;
   // Hàng thông thường bị móp (Hướng 1): vẫn khóa nhận nhưng bật cờ cảnh báo + lưu ảnh bằng chứng
   s_snap.damaged_warning = (cls == BoxClass::BOX_DAMAGED);
   transition_to(LockerState::OCCUPIED, now_ms);
@@ -286,6 +292,7 @@ void bay_fsm_on_ai_result(BoxClass cls, float conf) {
 }
 
 void bay_fsm_on_qr_result(QrStatus result) {
+  if (!QR_CHECK_ENABLED) return;
   if (s_fsm_mutex && xSemaphoreTake(s_fsm_mutex, pdMS_TO_TICKS(500)) != pdTRUE) return;
   // Chỉ nhận khi đang chờ (bỏ qua trả lời trễ / trùng)
   if (s_snap.state == LockerState::VERIFYING && s_snap.qr_status == QrStatus::PENDING) {

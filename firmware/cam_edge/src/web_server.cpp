@@ -4,6 +4,7 @@
 #include "espnow_link.h"
 #include "camera.h"
 #include "mqtt_link.h"
+#include "ota.h"
 #include "tinyml.h"
 
 #include <Arduino.h>
@@ -70,6 +71,7 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   <a class="btn" href="/dataset">Xem thử ROI (/dataset)</a>
   <a class="btn" href="/wifi">Cấu hình Wi-Fi (/wifi)</a>
   <a class="btn" href="/mqtt">Cấu hình MQTT (/mqtt)</a>
+  <a class="btn" href="/update">Cập nhật OTA (/update)</a>
   <a class="btn" href="/capture" target="_blank">Ảnh gốc (/capture)</a>
   <a class="btn" href="/capture?roi=1" target="_blank">Ảnh ROI (/capture?roi=1)</a>
   <a class="btn" href="/espnow" target="_blank">Trạng thái ESP-NOW (/espnow)</a>
@@ -600,8 +602,9 @@ static void handle_classify() {
     return;
   }
   TinymlResult r;
-  if (!tinyml_classify(&r)) {
-    s_server.send(500, "application/json", "{\"ok\":false,\"error\":\"classify failed\"}");
+  // Đẩy suy luận CNN sang Core 1 (task_fsm_ai) để Core 0 rảnh phục vụ Wi-Fi / MQTT / Web
+  if (!tinyml_classify_on_ai_core(&r)) {
+    s_server.send(500, "application/json", "{\"ok\":false,\"error\":\"classify failed or busy\"}");
     return;
   }
   JsonDocument doc;
@@ -654,6 +657,7 @@ void web_server_init() {
   s_server.on("/mqtt", HTTP_GET, handle_mqtt_get);
   s_server.on("/mqtt/config", HTTP_GET, handle_mqtt_info);
   s_server.on("/mqtt", HTTP_POST, handle_mqtt_post);
+  ota_register_web_routes(s_server);
   s_server.begin();
   Serial.println("[HTTP] Webserver started on port 80");
 }

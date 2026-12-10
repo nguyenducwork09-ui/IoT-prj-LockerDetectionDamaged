@@ -27,6 +27,11 @@ static uint8_t s_crop[CNN_MODEL_INPUT_SIZE * CNN_MODEL_INPUT_SIZE];
 static bool s_model_ok = false;
 static int s_last_load_rc = 0;
 static SemaphoreHandle_t s_lock = nullptr;     // task_fsm_ai (core 1) và task_web (core 0) cùng gọi
+static SemaphoreHandle_t s_web_done_sem = nullptr;
+static volatile bool     s_web_req_pending = false;
+static volatile bool     s_web_req_busy = false;
+static bool              s_web_req_ok = false;
+static TinymlResult      s_web_req_res = {};
 
 struct Guard {
   Guard() { xSemaphoreTake(s_lock, portMAX_DELAY); }
@@ -61,6 +66,7 @@ void tinyml_on_roi_changed() {
 
 bool tinyml_init() {
   if (!s_lock) s_lock = xSemaphoreCreateMutex();
+  if (!s_web_done_sem) s_web_done_sem = xSemaphoreCreateBinary();
   if (!s_ctx) s_ctx = (i2f_ctx_t *)heap_caps_malloc(sizeof(i2f_ctx_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!s_ctx) s_ctx = (i2f_ctx_t *)malloc(sizeof(i2f_ctx_t));
   if (!s_ctx || !reinit_ctx()) {
@@ -117,6 +123,31 @@ bool tinyml_classify(TinymlResult *r) {
   r->ms_capture = t1 - t0;
   r->ms_crop = t2 - t1;
   r->ms_cnn = millis() - t2;
+  return true;
+}
+
+void tinyml_service_web_request() {
+  if (!s_web_req_pending) return;
+  s_web_req_pending = false;
+  s_web_req_busy = true;
+  s_web_req_ok = tinyml_classify(&s_web_req_res);
+  s_web_req_busy = false;
+  if (s_web_done_sem) {
+    xSemaphoreGive(s_web_done_sem);
+  }
+}
+
+bool tinyml_classify_on_ai_core(TinymlResult *r, uint32_t timeout_ms) {
+  if (!s_model_ok || !r || !s_web_done_sem) return false;
+  if (s_web_req_pending || s_web_req_busy) return false;
+  xSemaphoreTake(s_web_done_sem, 0);
+  s_web_req_ok = false;
+  s_web_req_pending = true;
+  if (xSemaphoreTake(s_web_done_sem, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+    return false;
+  }
+  if (!s_web_req_ok) return false;
+  *r = s_web_req_res;
   return true;
 }
 
