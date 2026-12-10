@@ -28,3 +28,5 @@ MLP/build/
 
 # Ảnh bằng chứng QR (gateway/ai/qr_service.py)
 gateway/evidence/
+
+*.parquet
