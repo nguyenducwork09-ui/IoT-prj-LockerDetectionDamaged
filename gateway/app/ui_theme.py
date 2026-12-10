@@ -509,9 +509,16 @@ def fetch_cam_snapshot(cam_ip: str, use_roi: bool = True, timeout_s: float = 1.8
         return None, str(exc)
 
 
-def _publish_local_mqtt(topic: str, payload_dict: dict[str, Any], action_label: str) -> tuple[bool, str]:
-    """Hàm dùng chung để gửi gói JSON qua Mosquitto LAN nếu broker đang chạy."""
+def _publish_local_mqtt(
+    topic: str,
+    payload_dict: dict[str, Any],
+    action_label: str,
+    fallback_latch: Optional[str] = None,
+    fallback_color: Optional[str] = None,
+) -> tuple[bool, str]:
+    """Gửi gói JSON qua Mosquitto LAN; nếu CAM đang offline thì tự dự phòng xuống YoloUNO."""
     try:
+        import time
         import paho.mqtt.client as mqtt
     except ImportError:
         return False, "Chưa cài paho-mqtt"
@@ -529,22 +536,56 @@ def _publish_local_mqtt(topic: str, payload_dict: dict[str, Any], action_label: 
     payload = json.dumps(payload_dict, ensure_ascii=False)
 
     try:
+        cam_status = {"online": False}
         client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id="kiosk_cmd_pub")
         if user:
             client.username_pw_set(user, pwd)
+        if fallback_latch is not None:
+            def _on_lwt(_c, _u, m):
+                if m.topic == "local/locker_cam/lwt":
+                    cam_status["online"] = m.payload.decode("utf-8", errors="replace").strip().lower() == "online"
+            client.on_message = _on_lwt
+
         client.connect(host, port, keepalive=5)
+        if fallback_latch is not None:
+            client.subscribe("local/locker_cam/lwt", qos=1)
+            client.loop_start()
+            time.sleep(0.2)
+            client.loop_stop()
+
         info = client.publish(topic, payload, qos=1)
         info.wait_for_publish(timeout=1.5)
+
+        used_fallback = False
+        if fallback_latch is not None and not cam_status["online"]:
+            used_fallback = True
+            client.publish("cmnd/locker_node/Latch", str(fallback_latch), qos=1).wait_for_publish(timeout=1.5)
+            client.publish("cmnd/locker_node/Buzzer", "1,1", qos=1).wait_for_publish(timeout=1.5)
+            if fallback_color:
+                client.publish("cmnd/locker_node/Color", fallback_color, qos=1).wait_for_publish(timeout=1.5)
+
         client.disconnect()
-        return True, f"Đã gửi {action_label} qua MQTT ({host}:{port})"
+        suffix = " + YoloUNO Latch" if used_fallback else ""
+        return True, f"Đã gửi {action_label}{suffix} qua MQTT ({host}:{port})"
     except Exception as exc:
         return False, f"Chế độ offline (chưa nối Mosquitto: {exc})"
 
 
-def publish_cam_cmd(method: str, params: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
-    """Gửi lệnh MQTT tới LOCKER_CAM qua Mosquitto LAN nếu broker đang chạy."""
+def publish_cam_cmd(
+    method: str,
+    params: Optional[dict[str, Any]] = None,
+    fallback_latch: Optional[str] = None,
+    fallback_color: Optional[str] = None,
+) -> tuple[bool, str]:
+    """Gửi lệnh MQTT tới LOCKER_CAM qua Mosquitto LAN (tự gửi thẳng YoloUNO nếu CAM offline)."""
     payload = {"method": method, "params": params or {}, "id": int(os.getpid()) % 10000 + 100}
-    return _publish_local_mqtt("local/locker_cam/cmd", payload, f"lệnh {method}")
+    return _publish_local_mqtt(
+        "local/locker_cam/cmd",
+        payload,
+        f"lệnh {method}",
+        fallback_latch=fallback_latch,
+        fallback_color=fallback_color,
+    )
 
 
 def publish_node_cmd(cmnd: str, value: str = "") -> tuple[bool, str]:

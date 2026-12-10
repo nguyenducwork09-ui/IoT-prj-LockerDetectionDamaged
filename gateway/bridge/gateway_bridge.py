@@ -93,6 +93,7 @@ class LockerGatewayBridge:
             "damaged_warning": False,
             "occupied_since": 0,
         }
+        self._present = False
         self._pending_rpc: dict[int, str] = {}
         self._cam_ip = os.getenv("CAM_HOST", "").strip()   # cập nhật từ local/locker_cam/state
         self._last_unlock_source = ""
@@ -282,11 +283,13 @@ class LockerGatewayBridge:
         )
 
         with self._lock:
+            self._present = (present == 1)
             self._state["height_cm"] = height_cm
             self._state["occupied"] = (self._state["state"] == "OCCUPIED") or (present == 1)
             self._state["locked"] = (latch == 0)
             locker_tel = {
                 "height_cm": height_cm,
+                "present": self._present,
                 "occupied": self._state["occupied"],
                 "locked": self._state["locked"],
             }
@@ -345,6 +348,11 @@ class LockerGatewayBridge:
                 self._overdue_sent = False
             elif fsm_state == "EMPTY":
                 self._state["occupied_since"] = 0
+                self._state["box_class"] = "EMPTY"
+                self._state["box_conf"] = 0.0
+                self._state["fragile"] = False
+                self._state["damaged_warning"] = False
+                self._state["height_cm"] = 0.0
                 self._overdue_sent = False
 
             self._state["state"] = fsm_state
@@ -398,7 +406,10 @@ class LockerGatewayBridge:
 
         db_state = locker_db.get_locker_state(1, db_path=self.db_path) or {}
         tracking = str(db_state.get("current_tracking") or "")
-        if tracking:
+        if fsm_state == "EMPTY":
+            locker_payload["current_tracking"] = ""
+            locker_payload["overdue"] = False
+        elif tracking:
             locker_payload["current_tracking"] = tracking
 
         box_class = str(raw_data.get("box_class", locker_payload.get("box_class", "EMPTY")))
@@ -579,14 +590,58 @@ class LockerGatewayBridge:
             device = self._pending_rpc.pop(req_id, DEV_LOCKER)
         self.coreiot.send_rpc_response(device, req_id, data)
 
-    def _apply_offline_cam_rpc(self, device: str, req_id: int, method: str) -> None:
-        """Cập nhật thẳng SQLite & CoreIOT khi nhận RPC điều khiển mà LOCKER_CAM chưa nối phần cứng."""
+    def _reset_empty_state(self) -> dict[str, Any]:
+        """Đặt lại bộ nhớ trạng thái về EMPTY và trả về payload đẩy CoreIOT."""
+        with self._lock:
+            self._state["state"] = "EMPTY"
+            self._state["locked"] = True
+            self._state["occupied"] = False
+            self._state["box_class"] = "EMPTY"
+            self._state["box_conf"] = 0.0
+            self._state["fragile"] = False
+            self._state["damaged_warning"] = False
+            self._state["height_cm"] = 0.0
+            self._state["occupied_since"] = 0
+            self._overdue_sent = False
+            payload = dict(self._state)
+            payload["current_tracking"] = ""
+            payload["overdue"] = False
+        return payload
+
+    def _apply_offline_cam_rpc(self, device: str, req_id: int, method: str, params: dict[str, Any] | None = None) -> None:
+        """Cập nhật SQLite, CoreIOT và điều khiển chốt YoloUNO trực tiếp khi LOCKER_CAM offline."""
+        if method == "unlockLocker":
+            self.local.publish("cmnd/locker_node/Latch", "1", qos=1)
+            self.local.publish("cmnd/locker_node/Buzzer", "1,1", qos=1)
+            self.local.publish("cmnd/locker_node/Color", "00FF66", qos=1)
+        elif method == "reserveLocker":
+            self.local.publish("cmnd/locker_node/Latch", "1", qos=1)
+            self.local.publish("cmnd/locker_node/Buzzer", "1,1", qos=1)
+            self.local.publish("cmnd/locker_node/Color", "0066FF", qos=1)
+        elif method == "resetLocker":
+            self.local.publish("cmnd/locker_node/Latch", "0", qos=1)
+            self.local.publish("cmnd/locker_node/Color", "00FF00", qos=1)
+
         if locker_db is None:
             return
         db_st = locker_db.get_locker_state(1, db_path=self.db_path) or {}
         tracking = str(db_st.get("current_tracking") or "")
 
-        if method == "unlockLocker":
+        if method == "reserveLocker":
+            tr = str((params or {}).get("tracking_code") or tracking).strip().upper() or None
+            locker_db.update_locker_state(1, state="OPEN_DEPOSIT", current_tracking=tr, locked=0, db_path=self.db_path)
+            with self._lock:
+                self._state["state"] = "OPEN_DEPOSIT"
+                self._state["locked"] = False
+                self._state["occupied"] = False
+                payload = dict(self._state)
+            if tr:
+                payload["current_tracking"] = tr
+            self.coreiot.send_telemetry(DEV_LOCKER, payload)
+            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": "OPEN_DEPOSIT", "mode": "node_direct"})
+            print("[BRIDGE->DB] CAM offline: đã gửi Latch=1 (OPEN_DEPOSIT) trực tiếp tới YoloUNO.")
+
+        elif method == "unlockLocker":
             locker_db.update_locker_state(1, state="OPEN_PICKUP", locked=0, db_path=self.db_path)
             locker_db.log_event_db(
                 "PICKUP",
@@ -605,23 +660,82 @@ class LockerGatewayBridge:
             if tracking:
                 payload["current_tracking"] = tracking
             self.coreiot.send_telemetry(DEV_LOCKER, payload)
-            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": "OPEN_PICKUP"})
-            print("[BRIDGE->DB] CAM offline: đã đồng bộ mở tủ (OPEN_PICKUP) xuống Kiosk DB.")
+            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": "OPEN_PICKUP", "mode": "node_direct"})
+            print("[BRIDGE->DB] CAM offline: đã gửi Latch=1 (OPEN_PICKUP) trực tiếp tới YoloUNO & đồng bộ DB.")
 
         elif method == "resetLocker":
             locker_db.update_locker_state(
                 1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, db_path=self.db_path
             )
-            with self._lock:
-                self._state["state"] = "EMPTY"
-                self._state["locked"] = True
-                self._state["occupied"] = False
-                self._state["occupied_since"] = 0
-                self._overdue_sent = False
-                payload = dict(self._state)
+            payload = self._reset_empty_state()
             self.coreiot.send_telemetry(DEV_LOCKER, payload)
-            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": "EMPTY"})
-            print("[BRIDGE->DB] CAM offline: đã đưa tủ về EMPTY trong Kiosk DB.")
+            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": "EMPTY", "mode": "node_direct"})
+            print("[BRIDGE->DB] CAM offline: đã gửi Latch=0 (EMPTY) trực tiếp tới YoloUNO & đồng bộ DB.")
+
+    def _apply_remote_lock_rpc(self, device: str, req_id: int) -> None:
+        """Đóng chốt tủ từ xa (lockLocker/closeLocker): khóa vật lý Latch=0 và đồng bộ DB/CoreIOT."""
+        db_st = locker_db.get_locker_state(1, db_path=self.db_path) if locker_db is not None else None
+        tracking = str((db_st or {}).get("current_tracking") or "")
+        db_has_item = bool(locker_db is not None and locker_db.is_bay_physically_occupied(db_st))
+
+        with self._lock:
+            has_item = (
+                self._present
+                or db_has_item
+                or float(self._state.get("height_cm", 0.0)) > 2.0
+                or self._state.get("state") == "OCCUPIED"
+            )
+            cur_state = str(self._state.get("state", "EMPTY"))
+
+        self.local.publish("cmnd/locker_node/Latch", "0", qos=1)
+        self.local.publish("cmnd/locker_node/Buzzer", "1,1", qos=1)
+
+        if not has_item:
+            # Ngăn tủ trống: đưa luôn CAM & DB về EMPTY
+            self.local.publish(
+                "local/locker_cam/cmd",
+                json.dumps({"method": "resetLocker", "params": {}, "id": req_id}),
+                qos=1,
+            )
+            self.local.publish("cmnd/locker_node/Color", "00FF00", qos=1)
+            if locker_db is not None:
+                locker_db.update_locker_state(
+                    1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, item_present=0, db_path=self.db_path
+                )
+                locker_db.log_event_db(
+                    "LOCK",
+                    bay_id=1,
+                    meta={"tracking_code": tracking or "ADMIN", "method": "CoreIOT_RPC", "state": "EMPTY"},
+                    db_path=self.db_path,
+                )
+            payload = self._reset_empty_state()
+            self.coreiot.send_telemetry(DEV_LOCKER, payload)
+            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": "EMPTY", "locked": True})
+            print("[RPC] Đóng tủ từ xa (tủ trống): đã khóa Latch=0 và đưa về EMPTY.")
+        else:
+            # Còn hàng bên trong: khóa chốt bảo vệ và giữ/khôi phục trạng thái OCCUPIED
+            target_state = "OCCUPIED" if cur_state in ("OPEN_PICKUP", "OPEN_DEPOSIT", "VERIFYING", "EMPTY") else cur_state
+            self.local.publish("cmnd/locker_node/Color", "FF0000", qos=1)
+            if locker_db is not None:
+                locker_db.update_locker_state(1, state=target_state, locked=1, db_path=self.db_path)
+                locker_db.log_event_db(
+                    "LOCK",
+                    bay_id=1,
+                    meta={"tracking_code": tracking or "ADMIN", "method": "CoreIOT_RPC", "state": target_state},
+                    db_path=self.db_path,
+                )
+            with self._lock:
+                self._state["state"] = target_state
+                self._state["locked"] = True
+                self._state["occupied"] = True
+                if target_state == "OCCUPIED" and self._state.get("occupied_since", 0) <= 0:
+                    self._state["occupied_since"] = int(time.time() * 1000)
+                payload = dict(self._state)
+            if tracking:
+                payload["current_tracking"] = tracking
+            self.coreiot.send_telemetry(DEV_LOCKER, payload)
+            self.coreiot.send_rpc_response(device, req_id, {"result": "ok", "state": target_state, "locked": True})
+            print(f"[RPC] Đóng tủ từ xa (còn hàng): đã khóa Latch=0, trạng thái={target_state}.")
 
     # --- CoreIOT RPC -> LAN MQTT ---
     def _on_coreiot_rpc(
@@ -632,6 +746,10 @@ class LockerGatewayBridge:
         params: dict[str, Any],
     ) -> None:
         print(f"[RPC] CoreIOT -> {device}.{method}({params}) id={req_id}")
+
+        if device in (DEV_LOCKER, DEV_CAM) and method in ("lockLocker", "closeLocker"):
+            self._apply_remote_lock_rpc(device, req_id)
+            return
 
         if device in (DEV_LOCKER, DEV_CAM) and method in (
             "reserveLocker",
@@ -652,8 +770,8 @@ class LockerGatewayBridge:
             cmd_payload = json.dumps({"method": method, "params": params, "id": req_id})
             self.local.publish("local/locker_cam/cmd", cmd_payload, qos=1)
 
-            if not self._device_online.get(DEV_CAM, False) and method in ("unlockLocker", "resetLocker"):
-                self._apply_offline_cam_rpc(device, req_id, method)
+            if not self._device_online.get(DEV_CAM, False) and method in ("reserveLocker", "unlockLocker", "resetLocker"):
+                self._apply_offline_cam_rpc(device, req_id, method, params)
             elif method == "unlockLocker" and self._state.get("state") != "OCCUPIED":
                 # Khi CAM đang online nhưng không ở OCCUPIED (VD EMPTY/TAMPER), bay_fsm_on_unlock() sẽ từ chối ->
                 # gửi kèm lệnh mở chốt dự phòng trực tiếp xuống YoloUNO để nút "Mở tủ khẩn cấp" luôn mở được cửa

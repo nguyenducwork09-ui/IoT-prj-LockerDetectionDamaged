@@ -119,7 +119,7 @@ def _init_session_state() -> None:
 def _reset_bay_to_empty() -> None:
     """Đưa ngăn tủ về trạng thái trống an toàn và gửi lệnh reset tới CAM."""
     update_locker_state(1, state="EMPTY", current_tracking=None, locked=1, box_class="EMPTY", height_mm=0, item_present=0)
-    publish_cam_cmd("resetLocker", {})
+    publish_cam_cmd("resetLocker", {}, fallback_latch="0", fallback_color="00FF00")
     st.session_state.otp_input = ""
     st.session_state.fragile_flag = False
     st.session_state.damaged_warning = False
@@ -416,7 +416,7 @@ with tab_pickup:
                             st.session_state.otp_input = ""
                             if ok:
                                 update_locker_state(1, state="OPEN_PICKUP", locked=0)
-                                publish_cam_cmd("unlockLocker", {})
+                                publish_cam_cmd("unlockLocker", {}, fallback_latch="1", fallback_color="00FF66")
                                 _set_flash("success", msg)
                                 st.rerun(scope="app")
                             elif code == "WRONG":
@@ -487,7 +487,7 @@ with tab_deposit:
                             bay_id=1,
                             meta={"tracking_code": tracking_input, "stage": "DOOR_OPENED", "fragile": fragile_chk},
                         )
-                        publish_cam_cmd("reserveLocker", {"fragile": fragile_chk})
+                        publish_cam_cmd("reserveLocker", {"fragile": fragile_chk}, fallback_latch="1", fallback_color="0066FF")
                         _get_pending_orders.clear()
                         _set_flash("success", "Chốt khóa đã mở! Vui lòng đặt bưu kiện vào ngăn tủ.")
                         st.rerun()

@@ -122,21 +122,31 @@ def test_upgrades():
 
         sent_telemetry = []
         rpc_resps = []
+        offline_pubs = []
         bridge = LockerGatewayBridge(start_ota=False, db_path=test_db, overdue_sec=60)
         bridge.coreiot.send_telemetry = lambda dev, vals, ts_ms=None: sent_telemetry.append((dev, dict(vals)))
         bridge.coreiot.send_rpc_response = lambda dev, rid, data: rpc_resps.append((dev, rid, dict(data)))
-        bridge.local.publish = lambda *a, **kw: None
+        bridge.local.publish = lambda topic, payload, qos=1, retain=False: offline_pubs.append((topic, payload))
 
+        bridge._on_coreiot_rpc(DEV_LOCKER, 100, "reserveLocker", {"tracking_code": "RPC999", "fragile": False})
+        assert ("cmnd/locker_node/Latch", "1") in offline_pubs
+        assert get_locker_state(1, db_path=test_db)["state"] == "OPEN_DEPOSIT"
+
+        offline_pubs.clear()
+        update_locker_state(1, state="OCCUPIED", current_tracking="RPC999", locked=1, db_path=test_db)
         bridge._on_coreiot_rpc(DEV_LOCKER, 101, "unlockLocker", {"bay": 1})
         st_open = get_locker_state(1, db_path=test_db)
         assert st_open["state"] == "OPEN_PICKUP" and st_open["locked"] == 0
+        assert ("cmnd/locker_node/Latch", "1") in offline_pubs
         assert get_order("RPC999", db_path=test_db)["status"] == "DELIVERED"
         assert any(rid == 101 and d.get("state") == "OPEN_PICKUP" for _, rid, d in rpc_resps)
 
+        offline_pubs.clear()
         bridge._on_coreiot_rpc(DEV_LOCKER, 102, "resetLocker", {})
         st_empty = get_locker_state(1, db_path=test_db)
+        assert ("cmnd/locker_node/Latch", "0") in offline_pubs
         assert st_empty["state"] == "EMPTY" and st_empty["locked"] == 1 and st_empty["current_tracking"] is None
-        print("[PASS] Nâng cấp 1: CoreIOT RPC unlockLocker/resetLocker đồng bộ thẳng DB cho Kiosk khi CAM offline.")
+        print("[PASS] Nâng cấp 1: CoreIOT RPC reserveLocker/unlockLocker/resetLocker đồng bộ DB và điều khiển YoloUNO khi CAM offline.")
 
         # ----------------------------------------------------------------------
         # TEST 4: Cảm biến hiện diện (item_present) chặn đóng tủ nếu chưa lấy đồ
@@ -165,6 +175,31 @@ def test_upgrades():
         bridge._on_coreiot_rpc(DEV_LOCKER, 104, "resetLocker", {})
         assert ("cmnd/locker_node/Latch", "0") in pub_topics
         print("[PASS] Mở tủ khẩn cấp khi CAM ở EMPTY tự kích hoạt dự phòng cmnd/locker_node/Latch=1/0.")
+
+        # ----------------------------------------------------------------------
+        # TEST 6: Đóng tủ từ xa (lockLocker) khi tủ trống và khi còn hàng
+        # ----------------------------------------------------------------------
+        pub_topics.clear()
+        rpc_resps.clear()
+        bridge._handle_node_sensor({"Locker": {"Height": 0.0, "Ir": 0, "Present": 0, "Latch": 1, "CamHbMs": 500}})
+        bridge._on_coreiot_rpc(DEV_LOCKER, 105, "lockLocker", {"bay": 1})
+        assert ("cmnd/locker_node/Latch", "0") in pub_topics
+        assert get_locker_state(1, db_path=test_db)["state"] == "EMPTY"
+        assert get_locker_state(1, db_path=test_db)["locked"] == 1
+        assert any(rid == 105 and d.get("locked") is True and d.get("state") == "EMPTY" for _, rid, d in rpc_resps)
+
+        # Trường hợp vẫn còn hàng trong tủ -> đóng chốt khóa & giữ/chuyển về OCCUPIED
+        pub_topics.clear()
+        rpc_resps.clear()
+        update_locker_state(1, state="OPEN_PICKUP", current_tracking="EMAIL001", locked=0, height_mm=90, item_present=1, db_path=test_db)
+        bridge._handle_cam_state({"state": "OPEN_PICKUP", "box_class": "BOX_OK", "height_cm": 9.0})
+        bridge._handle_node_sensor({"Locker": {"Height": 9.0, "Ir": 1, "Present": 1, "Latch": 1, "CamHbMs": 500}})
+        bridge._on_coreiot_rpc(DEV_LOCKER, 106, "closeLocker", {"bay": 1})
+        assert ("cmnd/locker_node/Latch", "0") in pub_topics
+        assert get_locker_state(1, db_path=test_db)["state"] == "OCCUPIED"
+        assert get_locker_state(1, db_path=test_db)["locked"] == 1
+        assert any(rid == 106 and d.get("locked") is True and d.get("state") == "OCCUPIED" for _, rid, d in rpc_resps)
+        print("[PASS] Đóng tủ từ xa (lockLocker/closeLocker) khóa Latch=0 và đồng bộ DB/CoreIOT chuẩn xác.")
 
         bridge.buffer.close()
         print("\n🎉 TẤT CẢ 3 NÂNG CẤP ĐÃ VƯỢT QUA BÀI TEST TỰ ĐỘNG 100%! 🎉")

@@ -54,6 +54,7 @@ init_db()
 EVENT_TYPES = {
     "DEPOSIT": {"label": "Gửi hàng", "pill": "pill-ok", "color": "#10b981"},
     "PICKUP": {"label": "Nhận hàng", "pill": "pill-info", "color": "#3b82f6"},
+    "LOCK": {"label": "Đóng tủ từ xa", "pill": "pill-info", "color": "#2563eb"},
     "DAMAGED": {"label": "Hàng móp", "pill": "pill-warn", "color": "#f59e0b"},
     "QR_MISMATCH": {"label": "Sai mã QR", "pill": "pill-warn", "color": "#f59e0b"},
     "TAMPER": {"label": "Phá tủ", "pill": "pill-danger", "color": "#ef4444"},
@@ -66,7 +67,7 @@ EVENT_TYPES = {
 
 EVENT_GROUPS = {
     "ALL": ("Tất cả sự kiện", None),
-    "DELIVERY": ("Giao & nhận hàng (DEPOSIT / PICKUP / Cấp OTP)", ["DEPOSIT", "PICKUP", "OTP_REISSUE"]),
+    "DELIVERY": ("Giao & nhận hàng (DEPOSIT / PICKUP / LOCK / Cấp OTP)", ["DEPOSIT", "PICKUP", "LOCK", "OTP_REISSUE"]),
     "ISSUE": ("Bất thường & Hỗ trợ (Hàng móp / Sai QR / Quá hạn / Yêu cầu OTP)", ["DAMAGED", "QR_MISMATCH", "OVERDUE", "OTP_REISSUE_REQ"]),
     "SECURITY": ("An ninh & Thiết bị (Phá tủ / Dò OTP / Mất kết nối)", ["TAMPER", "OTP_BRUTEFORCE", "DEVICE_OFFLINE"]),
 }

@@ -1,7 +1,7 @@
 {
   "ruleChain": {
     "additionalInfo": {
-      "description": "RuleChain tự động hóa cảnh báo R1-R5 cho Smart Parcel Locker AIoT (TV3 - T12 & T13)"
+      "description": "RuleChain tự động hóa cảnh báo & tự xóa cảnh báo R1-R5 cho Smart Parcel Locker AIoT (TV3 - T12 & T13)"
     },
     "name": "Smart Parcel Locker RuleChain (R1-R5)",
     "type": "CORE",
@@ -16,16 +16,19 @@
     "nodes": [
       {
         "additionalInfo": {
-          "description": "Lọc các gói dữ liệu Telemetry từ thiết bị",
-          "layoutX": 220,
-          "layoutY": 280
+          "description": "Lọc gói Telemetry, Attributes và sự kiện kết nối thiết bị (INACTIVITY / ACTIVITY)",
+          "layoutX": 180,
+          "layoutY": 360
         },
         "type": "org.thingsboard.rule.engine.filter.TbMsgTypeFilterNode",
-        "name": "Lọc Gói Dữ Liệu Telemetry",
+        "name": "Lọc Gói Tin Telemetry & Trạng Thái",
         "debugMode": false,
         "configuration": {
           "messageNames": [
-            "POST_TELEMETRY_REQUEST"
+            "POST_TELEMETRY_REQUEST",
+            "INACTIVITY_EVENT",
+            "ACTIVITY_EVENT",
+            "POST_ATTRIBUTES_REQUEST"
           ]
         }
       },
@@ -33,7 +36,7 @@
         "additionalInfo": {
           "description": "R1: Phát hiện AI báo hộp bị móp méo",
           "layoutX": 500,
-          "layoutY": 120
+          "layoutY": 80
         },
         "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
         "name": "R1: Kiểm tra Hộp Móp (BOX_DAMAGED)",
@@ -41,14 +44,14 @@
         "configuration": {
           "scriptLang": "TBEL",
           "jsScript": "return msg.box_class === 'BOX_DAMAGED' || msg.damaged_warning === true;",
-          "tbelScript": "return msg.box_class == 'BOX_DAMAGED' || msg.damaged_warning == true;"
+          "tbelScript": "return (msg.box_class != null && msg.box_class == 'BOX_DAMAGED') || (msg.damaged_warning != null && msg.damaged_warning == true);"
         }
       },
       {
         "additionalInfo": {
-          "description": "R1: Chuyển nguồn cảnh báo từ Camera sang Ngăn tủ 1",
+          "description": "R1: Chuyển nguồn cảnh báo về Ngăn tủ 1 (LOCKER_01)",
           "layoutX": 820,
-          "layoutY": 120
+          "layoutY": 80
         },
         "type": "org.thingsboard.rule.engine.transform.TbChangeOriginatorNode",
         "name": "R1: Change Originator sang LOCKER_01",
@@ -63,7 +66,7 @@
         "additionalInfo": {
           "description": "R1: Bắn cảnh báo mức CRITICAL khi hàng móp",
           "layoutX": 1140,
-          "layoutY": 120
+          "layoutY": 80
         },
         "type": "org.thingsboard.rule.engine.action.TbCreateAlarmNode",
         "name": "R1: Cảnh Báo Hàng Móp",
@@ -72,17 +75,19 @@
           "scriptLang": "TBEL",
           "alarmType": "BOX_DAMAGED_ALARM",
           "severity": "CRITICAL",
+          "dynamicSeverity": false,
           "propagate": true,
           "useMessageAlarmData": false,
-          "alarmDetailsBuildJs": "return { message: 'Phát hiện kiện hàng bị móp méo tại ngăn 1! Tủ từ chối nhận.' };",
-          "alarmDetailsBuildTbel": "return { message: 'Phát hiện kiện hàng bị móp méo tại ngăn 1! Tủ từ chối nhận.' };"
+          "overwriteAlarmDetails": false,
+          "alarmDetailsBuildJs": "return { message: 'Phát hiện kiện hàng bị móp méo tại ngăn 1! Tủ từ chối nhận hoặc đã lưu ảnh bằng chứng.' };",
+          "alarmDetailsBuildTbel": "return { message: 'Phát hiện kiện hàng bị móp méo tại ngăn 1! Tủ từ chối nhận hoặc đã lưu ảnh bằng chứng.' };"
         }
       },
       {
         "additionalInfo": {
           "description": "R2: Kiểm tra khi bưu kiện được giao vào tủ thành công",
           "layoutX": 500,
-          "layoutY": 250
+          "layoutY": 200
         },
         "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
         "name": "R2: Kiểm tra Tủ Có Hàng (OCCUPIED)",
@@ -90,14 +95,14 @@
         "configuration": {
           "scriptLang": "TBEL",
           "jsScript": "return msg.state === 'OCCUPIED';",
-          "tbelScript": "return msg.state == 'OCCUPIED';"
+          "tbelScript": "return msg.state != null && msg.state == 'OCCUPIED';"
         }
       },
       {
         "additionalInfo": {
-          "description": "R2: Bắn Notification gửi OTP cho người nhận",
+          "description": "R2: Tạo thông báo/cảnh báo đã giao hàng vào tủ (an toàn TBEL 100%)",
           "layoutX": 820,
-          "layoutY": 250
+          "layoutY": 200
         },
         "type": "org.thingsboard.rule.engine.action.TbCreateAlarmNode",
         "name": "R2: Notification Gửi OTP Người Nhận",
@@ -106,17 +111,19 @@
           "scriptLang": "TBEL",
           "alarmType": "PACKAGE_DELIVERED",
           "severity": "INDETERMINATE",
-          "propagate": false,
+          "dynamicSeverity": false,
+          "propagate": true,
           "useMessageAlarmData": false,
-          "alarmDetailsBuildJs": "return { message: 'Đơn hàng ' + (msg.current_tracking || '') + ' đã được gửi vào tủ.' + (msg.otp_code ? ' Mã OTP: ' + msg.otp_code : ' Kiểm tra mã OTP để nhận hàng.') };",
-          "alarmDetailsBuildTbel": "return { message: 'Đơn hàng ' + (msg.current_tracking || '') + ' đã được gửi vào tủ.' + (msg.otp_code != null ? ' Mã OTP: ' + msg.otp_code : ' Kiểm tra mã OTP để nhận hàng.') };"
+          "overwriteAlarmDetails": false,
+          "alarmDetailsBuildJs": "var tr = msg.current_tracking ? String(msg.current_tracking) : ''; var txt = 'Đơn hàng ' + tr + ' đã được gửi vào tủ.'; if (msg.otp_code) { txt += ' Mã OTP: ' + msg.otp_code; } else { txt += ' Kiểm tra Email hoặc Kiosk để nhận mã OTP.'; } return { message: txt };",
+          "alarmDetailsBuildTbel": "var tracking = ''; if (msg.current_tracking != null) { tracking = '' + msg.current_tracking; } var text = 'Đơn hàng ' + tracking + ' đã được gửi vào tủ.'; if (msg.otp_code != null) { text = text + ' Mã OTP: ' + msg.otp_code; } else { text = text + ' Kiểm tra Email hoặc Kiosk để nhận mã OTP.'; } return { message: text };"
         }
       },
       {
         "additionalInfo": {
-          "description": "R3: Phát hiện hàng lưu tủ quá hạn",
+          "description": "R3: Phát hiện hàng lưu tủ quá hạn (120s demo / overdue=true)",
           "layoutX": 500,
-          "layoutY": 370
+          "layoutY": 320
         },
         "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
         "name": "R3: Kiểm tra Hàng Quá Hạn",
@@ -124,14 +131,14 @@
         "configuration": {
           "scriptLang": "TBEL",
           "jsScript": "return msg.overdue === true || (msg.occupied === true && msg.occupied_since > 0 && (Date.now() - msg.occupied_since) > 120000);",
-          "tbelScript": "return msg.overdue == true || (msg.occupied == true && msg.occupied_since > 0 && (System.currentTimeMillis() - msg.occupied_since) > 120000);"
+          "tbelScript": "return (msg.overdue != null && msg.overdue == true) || (msg.occupied != null && msg.occupied == true && msg.occupied_since != null && msg.occupied_since > 0 && (System.currentTimeMillis() - msg.occupied_since) > 120000);"
         }
       },
       {
         "additionalInfo": {
           "description": "R3: Cảnh báo nhắc khách ra lấy hàng",
           "layoutX": 820,
-          "layoutY": 370
+          "layoutY": 320
         },
         "type": "org.thingsboard.rule.engine.action.TbCreateAlarmNode",
         "name": "R3: Cảnh Báo Hàng Quá Hạn",
@@ -140,17 +147,19 @@
           "scriptLang": "TBEL",
           "alarmType": "PACKAGE_OVERDUE_ALARM",
           "severity": "WARNING",
+          "dynamicSeverity": false,
           "propagate": true,
           "useMessageAlarmData": false,
-          "alarmDetailsBuildJs": "return { message: 'Bưu kiện lưu tủ quá thời hạn quy định (48h/2 phút demo)!' };",
-          "alarmDetailsBuildTbel": "return { message: 'Bưu kiện lưu tủ quá thời hạn quy định (48h/2 phút demo)!' };"
+          "overwriteAlarmDetails": false,
+          "alarmDetailsBuildJs": "return { message: 'Bưu kiện lưu tủ quá thời hạn quy định (48h / 2 phút demo)!' };",
+          "alarmDetailsBuildTbel": "return { message: 'Bưu kiện lưu tủ quá thời hạn quy định (48h / 2 phút demo)!' };"
         }
       },
       {
         "additionalInfo": {
           "description": "R4: Phát hiện cạy cửa (tủ đang khóa nhưng mất hàng)",
           "layoutX": 500,
-          "layoutY": 490
+          "layoutY": 440
         },
         "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
         "name": "R4: Phát hiện Cạy Cửa (TAMPER)",
@@ -158,14 +167,14 @@
         "configuration": {
           "scriptLang": "TBEL",
           "jsScript": "return msg.state === 'TAMPER';",
-          "tbelScript": "return msg.state == 'TAMPER';"
+          "tbelScript": "return msg.state != null && msg.state == 'TAMPER';"
         }
       },
       {
         "additionalInfo": {
           "description": "R4: Báo động khẩn cấp cạy tủ cướp hàng",
           "layoutX": 820,
-          "layoutY": 490
+          "layoutY": 440
         },
         "type": "org.thingsboard.rule.engine.action.TbCreateAlarmNode",
         "name": "R4: BÁO ĐỘNG PHÁ TỦ (TAMPER)",
@@ -174,32 +183,34 @@
           "scriptLang": "TBEL",
           "alarmType": "TAMPER_ALARM",
           "severity": "CRITICAL",
+          "dynamicSeverity": false,
           "propagate": true,
           "useMessageAlarmData": false,
+          "overwriteAlarmDetails": false,
           "alarmDetailsBuildJs": "return { message: 'CẢNH BÁO: Tủ đang khóa nhưng bưu kiện bị lấy ra bất thường mà không có mã OTP!' };",
           "alarmDetailsBuildTbel": "return { message: 'CẢNH BÁO: Tủ đang khóa nhưng bưu kiện bị lấy ra bất thường mà không có mã OTP!' };"
         }
       },
       {
         "additionalInfo": {
-          "description": "R5: Phát hiện thiết bị mất kết nối hoặc gửi trạng thái OFFLINE",
+          "description": "R5: Phát hiện thiết bị mất kết nối (LWT OFFLINE hoặc INACTIVITY_EVENT)",
           "layoutX": 500,
-          "layoutY": 610
+          "layoutY": 560
         },
         "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
         "name": "R5: Kiểm tra Mất Kết Nối (DEVICE_OFFLINE)",
         "debugMode": false,
         "configuration": {
           "scriptLang": "TBEL",
-          "jsScript": "return msg.device_status === 'OFFLINE' || msg.active === false || metadata.messageType === 'INACTIVITY_EVENT';",
-          "tbelScript": "return msg.device_status == 'OFFLINE' || msg.active == false || metadata.messageType == 'INACTIVITY_EVENT';"
+          "jsScript": "return msg.device_status === 'OFFLINE' || msg.active === false || msg.online === false || msgType === 'INACTIVITY_EVENT';",
+          "tbelScript": "return (msg.device_status != null && msg.device_status == 'OFFLINE') || (msg.active != null && msg.active == false) || (msg.online != null && msg.online == false) || msgType == 'INACTIVITY_EVENT';"
         }
       },
       {
         "additionalInfo": {
           "description": "R5: Bắn cảnh báo thiết bị offline / mất liên lạc",
           "layoutX": 820,
-          "layoutY": 610
+          "layoutY": 560
         },
         "type": "org.thingsboard.rule.engine.action.TbCreateAlarmNode",
         "name": "R5: Cảnh Báo Thiết Bị Mất Kết Nối",
@@ -208,10 +219,122 @@
           "scriptLang": "TBEL",
           "alarmType": "DEVICE_OFFLINE_ALARM",
           "severity": "WARNING",
+          "dynamicSeverity": false,
           "propagate": true,
           "useMessageAlarmData": false,
+          "overwriteAlarmDetails": false,
           "alarmDetailsBuildJs": "return { message: 'CẢNH BÁO: Thiết bị mất kết nối tới Gateway / Cloud (Heartbeat timeout)!' };",
           "alarmDetailsBuildTbel": "return { message: 'CẢNH BÁO: Thiết bị mất kết nối tới Gateway / Cloud (Heartbeat timeout)!' };"
+        }
+      },
+      {
+        "additionalInfo": {
+          "description": "Tự xóa các cảnh báo ngăn tủ khi tủ trở về trạng thái EMPTY",
+          "layoutX": 500,
+          "layoutY": 700
+        },
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "Auto-Clear: Kiểm tra Tủ Trống (EMPTY)",
+        "debugMode": false,
+        "configuration": {
+          "scriptLang": "TBEL",
+          "jsScript": "return msg.state === 'EMPTY';",
+          "tbelScript": "return msg.state != null && msg.state == 'EMPTY';"
+        }
+      },
+      {
+        "additionalInfo": {
+          "description": "Xóa cảnh báo hàng móp khi tủ về EMPTY",
+          "layoutX": 820,
+          "layoutY": 670
+        },
+        "type": "org.thingsboard.rule.engine.action.TbClearAlarmNode",
+        "name": "Clear Alarm: Hộp Móp",
+        "debugMode": false,
+        "configuration": {
+          "alarmType": "BOX_DAMAGED_ALARM",
+          "scriptLang": "TBEL",
+          "alarmDetailsBuildJs": "return { clearedBy: 'EMPTY_STATE' };",
+          "alarmDetailsBuildTbel": "return { clearedBy: 'EMPTY_STATE' };"
+        }
+      },
+      {
+        "additionalInfo": {
+          "description": "Xóa thông báo giao hàng khi người nhận đã lấy xong (EMPTY)",
+          "layoutX": 820,
+          "layoutY": 740
+        },
+        "type": "org.thingsboard.rule.engine.action.TbClearAlarmNode",
+        "name": "Clear Alarm: Đơn Đã Giao",
+        "debugMode": false,
+        "configuration": {
+          "alarmType": "PACKAGE_DELIVERED",
+          "scriptLang": "TBEL",
+          "alarmDetailsBuildJs": "return { clearedBy: 'EMPTY_STATE' };",
+          "alarmDetailsBuildTbel": "return { clearedBy: 'EMPTY_STATE' };"
+        }
+      },
+      {
+        "additionalInfo": {
+          "description": "Xóa cảnh báo quá hạn khi tủ về EMPTY",
+          "layoutX": 820,
+          "layoutY": 810
+        },
+        "type": "org.thingsboard.rule.engine.action.TbClearAlarmNode",
+        "name": "Clear Alarm: Quá Hạn",
+        "debugMode": false,
+        "configuration": {
+          "alarmType": "PACKAGE_OVERDUE_ALARM",
+          "scriptLang": "TBEL",
+          "alarmDetailsBuildJs": "return { clearedBy: 'EMPTY_STATE' };",
+          "alarmDetailsBuildTbel": "return { clearedBy: 'EMPTY_STATE' };"
+        }
+      },
+      {
+        "additionalInfo": {
+          "description": "Xóa cảnh báo phá tủ khi Admin reset tủ về EMPTY",
+          "layoutX": 820,
+          "layoutY": 880
+        },
+        "type": "org.thingsboard.rule.engine.action.TbClearAlarmNode",
+        "name": "Clear Alarm: Phá Tủ",
+        "debugMode": false,
+        "configuration": {
+          "alarmType": "TAMPER_ALARM",
+          "scriptLang": "TBEL",
+          "alarmDetailsBuildJs": "return { clearedBy: 'EMPTY_STATE' };",
+          "alarmDetailsBuildTbel": "return { clearedBy: 'EMPTY_STATE' };"
+        }
+      },
+      {
+        "additionalInfo": {
+          "description": "Kiểm tra thiết bị hoạt động trở lại (ONLINE / ACTIVITY_EVENT)",
+          "layoutX": 500,
+          "layoutY": 960
+        },
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "Auto-Clear: Thiết Bị Online Trở Lại",
+        "debugMode": false,
+        "configuration": {
+          "scriptLang": "TBEL",
+          "jsScript": "return msg.device_status === 'ONLINE' || msg.online === true || msgType === 'ACTIVITY_EVENT';",
+          "tbelScript": "return (msg.device_status != null && msg.device_status == 'ONLINE') || (msg.online != null && msg.online == true) || msgType == 'ACTIVITY_EVENT';"
+        }
+      },
+      {
+        "additionalInfo": {
+          "description": "Xóa cảnh báo mất kết nối khi thiết bị online lại",
+          "layoutX": 820,
+          "layoutY": 960
+        },
+        "type": "org.thingsboard.rule.engine.action.TbClearAlarmNode",
+        "name": "Clear Alarm: Thiết Bị Online",
+        "debugMode": false,
+        "configuration": {
+          "alarmType": "DEVICE_OFFLINE_ALARM",
+          "scriptLang": "TBEL",
+          "alarmDetailsBuildJs": "return { clearedBy: 'DEVICE_ONLINE' };",
+          "alarmDetailsBuildTbel": "return { clearedBy: 'DEVICE_ONLINE' };"
         }
       }
     ],
@@ -219,27 +342,37 @@
       {
         "fromIndex": 0,
         "toIndex": 1,
-        "type": "Success"
+        "type": "True"
       },
       {
         "fromIndex": 0,
         "toIndex": 4,
-        "type": "Success"
+        "type": "True"
       },
       {
         "fromIndex": 0,
         "toIndex": 6,
-        "type": "Success"
+        "type": "True"
       },
       {
         "fromIndex": 0,
         "toIndex": 8,
-        "type": "Success"
+        "type": "True"
       },
       {
         "fromIndex": 0,
         "toIndex": 10,
-        "type": "Success"
+        "type": "True"
+      },
+      {
+        "fromIndex": 0,
+        "toIndex": 12,
+        "type": "True"
+      },
+      {
+        "fromIndex": 0,
+        "toIndex": 17,
+        "type": "True"
       },
       {
         "fromIndex": 1,
@@ -269,6 +402,31 @@
       {
         "fromIndex": 10,
         "toIndex": 11,
+        "type": "True"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 13,
+        "type": "True"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 14,
+        "type": "True"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 15,
+        "type": "True"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 16,
+        "type": "True"
+      },
+      {
+        "fromIndex": 17,
+        "toIndex": 18,
         "type": "True"
       }
     ],
