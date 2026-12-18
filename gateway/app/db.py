@@ -92,7 +92,7 @@ def init_db(db_path=None):
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_type TEXT NOT NULL,        -- DEPOSIT, PICKUP, DAMAGED, QR_MISMATCH, TAMPER, OTP_BRUTEFORCE, OVERDUE, DEVICE_OFFLINE
+            event_type TEXT NOT NULL,        -- DEPOSIT, PICKUP, LOCK, DAMAGED, TAMPER, OTP_BRUTEFORCE, OVERDUE, DEVICE_OFFLINE
             bay_id INTEGER DEFAULT 1,
             timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             image_path TEXT,                 -- Đường dẫn ảnh bằng chứng

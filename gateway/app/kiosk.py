@@ -106,7 +106,6 @@ def _init_session_state() -> None:
         "last_otp_generated": "",
         "fragile_flag": False,
         "damaged_warning": False,
-        "qr_status": "UNVERIFIED",
         "cam_ip": os.getenv("CAM_HOST", "").strip(),
         "cam_snapshot": None,
         "cam_snapshot_err": "",
@@ -123,7 +122,6 @@ def _reset_bay_to_empty() -> None:
     st.session_state.otp_input = ""
     st.session_state.fragile_flag = False
     st.session_state.damaged_warning = False
-    st.session_state.qr_status = "UNVERIFIED"
     _get_pending_orders.clear()
 
 
@@ -510,7 +508,7 @@ with tab_deposit:
                     </div>
                 </div>
                 <div style="font-size:13px; color:#94a3b8; margin-bottom:16px;">
-                    Trên sa bàn thực tế, cảm biến sẽ tự kích hoạt camera quét mã QR và kiểm định ngoại quan sau 2 giây. Trong môi trường kiểm thử máy tính, vui lòng chọn kết quả bên dưới:
+                    Trên sa bàn thực tế, cảm biến sẽ tự kích hoạt camera kiểm định ngoại quan bằng TinyML sau 2 giây. Trong môi trường kiểm thử máy tính, vui lòng chọn kết quả bên dưới:
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -522,11 +520,10 @@ with tab_deposit:
                     update_locker_state(1, state="OCCUPIED", current_tracking=code_now, locked=1, box_class="BOX_OK", height_mm=85, item_present=1)
                     otp_code = generate_otp(1, tracking_code=code_now)
                     st.session_state.last_otp_generated = otp_code
-                    st.session_state.qr_status = "MATCH"
                     log_event_db(
                         "DEPOSIT",
                         bay_id=1,
-                        meta={"tracking_code": code_now, "box_class": "BOX_OK", "box_conf": 0.95, "qr_valid": True},
+                        meta={"tracking_code": code_now, "box_class": "BOX_OK", "box_conf": 0.95},
                     )
                     order_info = get_order(code_now) or {}
                     ok_mail, mail_msg = send_otp_email(
@@ -537,17 +534,6 @@ with tab_deposit:
                     )
                     mail_note = f" ({mail_msg})" if ok_mail else ""
                     _set_flash("success", f"Gửi hàng thành công! Đã khóa tủ. Mã OTP người nhận: {otp_code}{mail_note}")
-                    st.rerun()
-
-                if st.button("BÁO SAI MÃ QR (QR_MISMATCH)", key="btn_sim_qr_err", width="stretch"):
-                    update_locker_state(1, state="REJECTED", current_tracking=code_now, locked=0, box_class="BOX_OK", height_mm=82, item_present=1)
-                    st.session_state.qr_status = "MISMATCH"
-                    log_event_db(
-                        "QR_MISMATCH",
-                        bay_id=1,
-                        meta={"expected": code_now, "detected": "UNKNOWN_QR", "reason": "Mã QR không khớp vận đơn"},
-                    )
-                    _set_flash("warning", "Mã QR không khớp — chuyển trạng thái REJECTED.")
                     st.rerun()
 
             with d2:
@@ -566,7 +552,6 @@ with tab_deposit:
                         otp_code = generate_otp(1, tracking_code=code_now)
                         st.session_state.last_otp_generated = otp_code
                         st.session_state.damaged_warning = True
-                        st.session_state.qr_status = "MATCH"
                         log_event_db(
                             "DAMAGED",
                             bay_id=1,
@@ -575,7 +560,7 @@ with tab_deposit:
                         log_event_db(
                             "DEPOSIT",
                             bay_id=1,
-                            meta={"tracking_code": code_now, "box_class": "BOX_DAMAGED", "box_conf": 0.89, "damaged_warning": True, "qr_valid": True},
+                            meta={"tracking_code": code_now, "box_class": "BOX_DAMAGED", "box_conf": 0.89, "damaged_warning": True},
                         )
                         order_info = get_order(code_now) or {}
                         send_async(send_otp_email, order_info.get("recipient_email"), code_now, otp_code, get_default_otp_validity_sec())
@@ -593,7 +578,7 @@ with tab_deposit:
                 <div class="alert-banner alert-banner-warn">
                     <div>
                         <div style="font-size:16.5px; font-weight:800;">⚠️ TỪ CHỐI NHẬN KIỆN HÀNG!</div>
-                        <div style="font-size:14px; margin-top:4px;">Kiện hàng <b>{current_tracking}</b> không đạt tiêu chuẩn (hộp móp méo đối với hàng dễ vỡ hoặc sai mã QR).</div>
+                        <div style="font-size:14px; margin-top:4px;">Kiện hàng <b>{current_tracking}</b> không đạt tiêu chuẩn kiểm định ngoại quan (hộp móp méo đối với hàng dễ vỡ hoặc AI chưa đủ độ tin cậy).</div>
                         <div style="font-size:13px; margin-top:6px; color:#fef3c7;">Shipper vui lòng lấy kiện hàng ra khỏi ngăn tủ để hoàn tất.</div>
                     </div>
                 </div>
@@ -657,7 +642,7 @@ with st.expander("🛠️ Bảng điều khiển giả lập & Kết nối Camer
             update_locker_state(1, state="OCCUPIED", current_tracking=tr, locked=1, box_class="BOX_OK", height_mm=85, item_present=1)
             otp = generate_otp(1, tracking_code=tr)
             st.session_state.last_otp_generated = otp
-            log_event_db("DEPOSIT", bay_id=1, meta={"tracking_code": tr, "box_class": "BOX_OK", "box_conf": 0.95, "qr_valid": True})
+            log_event_db("DEPOSIT", bay_id=1, meta={"tracking_code": tr, "box_class": "BOX_OK", "box_conf": 0.95})
             order_info = get_order(tr) or {}
             send_async(send_otp_email, order_info.get("recipient_email"), tr, otp, get_default_otp_validity_sec())
             st.rerun()

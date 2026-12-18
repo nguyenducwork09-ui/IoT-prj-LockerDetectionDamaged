@@ -1,4 +1,4 @@
-// OTA từ CoreIOT qua Gateway & Web /update, báo fw_state (TV2)
+// OTA qua Local Webserver /update (TV2)
 #pragma once
 
 #include <Arduino.h>
@@ -8,7 +8,6 @@
 
 void ota_init();
 void ota_loop();
-bool ota_start_http(const String &url, const String &target_ver, const String &checksum, const String &checksum_alg);
 bool ota_is_busy();
 const char *ota_get_state();
 const char *ota_get_last_error();

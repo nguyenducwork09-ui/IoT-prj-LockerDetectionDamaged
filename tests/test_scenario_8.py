@@ -2,7 +2,7 @@
 Kiểm thử Toàn diện Thử Nghiệm 8 (Kịch Bản 8) - TV3
 Mục 8 & Mục 9.2 Đặc tả BTL: Chức năng ứng dụng trọn luồng
 Bao gồm:
-1. Luồng Gửi Hàng Chuẩn (Shipper nhập mã -> AI kiểm định BOX_OK + QR -> Khóa tủ -> Cấp OTP)
+1. Luồng Gửi Hàng Chuẩn (Shipper nhập mã -> AI kiểm định BOX_OK -> Khóa tủ -> Cấp OTP)
 2. Luồng Nhận Hàng Chuẩn (Khách nhập đúng OTP -> Mở tủ -> Lấy hàng -> Đóng cửa -> Tủ EMPTY)
 3. Luồng Từ Chối Hàng Móp (TinyML phát hiện BOX_DAMAGED -> REJECTED -> Lấy hàng ra -> Tủ EMPTY)
 4. Luồng Chống Dò Mã OTP Brute-force (Nhập sai 3 lần -> Khóa 60s -> Ghi nhận OTP_BRUTEFORCE)
@@ -64,7 +64,7 @@ def run_scenario_8_tests():
         assert st["state"] == "OPEN_DEPOSIT" and st["locked"] == 0
         print("  1.2. Chốt khóa mở: OPEN_DEPOSIT (locked=0)")
 
-        # 1.3. Đặt hàng vào, AI Edge kiểm định: Hộp lành + QR đúng -> Khóa tủ
+        # 1.3. Đặt hàng vào, AI Edge kiểm định: Hộp lành -> Khóa tủ
         update_locker_state(1, state="OCCUPIED", current_tracking="SPX123456", locked=1, box_class="BOX_OK", height_mm=85, db_path=test_db)
         otp = generate_otp(bay_id=1, tracking_code="SPX123456", validity_seconds=300, db_path=test_db)
         log_event("DEPOSIT", bay_id=1, meta={"tracking_code": "SPX123456", "box_class": "BOX_OK", "box_conf": 0.95}, db_path=test_db)
@@ -72,7 +72,7 @@ def run_scenario_8_tests():
         st = get_locker_state(1, db_path=test_db)
         assert st["state"] == "OCCUPIED" and st["locked"] == 1 and st["box_class"] == "BOX_OK"
         assert len(otp) == 6 and otp.isdigit()
-        print(f"  1.3. AI TinyML & QR xác thực thành công -> Khóa tủ (OCCUPIED). Mã OTP cấp: {otp}")
+        print(f"  1.3. AI TinyML xác thực thành công -> Khóa tủ (OCCUPIED). Mã OTP cấp: {otp}")
 
         # 1.4. Khách nhận hàng nhập OTP tại Kiosk
         ok, code, msg, extra = verify_otp(bay_id=1, input_otp=otp, db_path=test_db)

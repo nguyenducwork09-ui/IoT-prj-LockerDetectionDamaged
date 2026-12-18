@@ -1,4 +1,4 @@
-// MQTT LAN tới Gateway: local/locker_cam/state, cmd, rpc_resp, lwt, ota (TV1 / TV2)
+// MQTT LAN tới Gateway: local/locker_cam/state, cmd, rpc_resp, lwt (TV1 / TV2)
 #include "mqtt_link.h"
 #include "bay_fsm.h"
 #include "espnow_link.h"
@@ -14,8 +14,6 @@ static const char *TOPIC_STATE    = "local/locker_cam/state";
 static const char *TOPIC_CMD      = "local/locker_cam/cmd";
 static const char *TOPIC_RPC_RESP = "local/locker_cam/rpc_resp";
 static const char *TOPIC_LWT      = "local/locker_cam/lwt";
-static const char *TOPIC_EVENT    = "local/locker_cam/event";
-static const char *TOPIC_OTA      = "local/locker_cam/ota";
 
 static WiFiClient   s_wifi_client;
 static PubSubClient s_mqtt(s_wifi_client);
@@ -30,24 +28,6 @@ static uint32_t    s_last_conn_try_ms = 0;
 static uint32_t    s_last_pub_ms      = 0;
 static LockerState s_last_state       = LockerState::EMPTY;
 static bool        s_last_warn        = false;
-static QrStatus    s_last_qr          = QrStatus::NONE;
-static uint16_t    s_last_qr_seq      = 0;   // seq NEED_QR đã phát gần nhất
-
-// FSM cần Gateway đọc QR (req Mục 5.2): {"bay":1,"event":"NEED_QR","seq":42}
-static void publish_need_qr(const FsmSnapshot &snap) {
-  JsonDocument doc;
-  doc["bay"]       = 1;
-  doc["event"]     = "NEED_QR";
-  doc["seq"]       = snap.qr_seq;
-  doc["attempt"]   = snap.qr_fail + 1;
-  doc["capture"]   = String("http://") + WiFi.localIP().toString() + "/capture";
-  String payload;
-  serializeJson(doc, payload);
-  if (s_mqtt.publish(TOPIC_EVENT, payload.c_str(), false)) {
-    s_last_qr_seq = snap.qr_seq;
-    Serial.printf("[MQTT] NEED_QR seq=%u\n", snap.qr_seq);
-  }
-}
 
 static void publish_state(const FsmSnapshot &snap) {
   if (!s_mqtt.connected()) return;
@@ -59,14 +39,6 @@ static void publish_state(const FsmSnapshot &snap) {
   doc["box_conf"]        = snap.last_box_conf;
   doc["fragile"]         = snap.fragile;
   doc["damaged_warning"] = snap.damaged_warning;
-  // qr_valid theo req Mục 4.3: true / false / "UNVERIFIED" (null khi chưa có)
-  switch (snap.qr_status) {
-    case QrStatus::VALID:      doc["qr_valid"] = true; break;
-    case QrStatus::INVALID:    doc["qr_valid"] = false; break;
-    case QrStatus::UNVERIFIED: doc["qr_valid"] = "UNVERIFIED"; break;
-    default:                   doc["qr_valid"] = nullptr; break;
-  }
-  doc["qr_status"]       = bay_fsm_qr_status_name(snap.qr_status);
   doc["height_cm"]       = snap.height_mm / 10.0f;
   doc["espnow_ok"]       = espnow_link_node_alive();
   doc["espnow_rx_ok"]    = ss.rx_ok;
@@ -83,7 +55,6 @@ static void publish_state(const FsmSnapshot &snap) {
 
   s_last_state  = snap.state;
   s_last_warn   = snap.damaged_warning;
-  s_last_qr     = snap.qr_status;
   s_last_pub_ms = millis();
   s_force_pub   = false;
 }
@@ -114,16 +85,6 @@ static void handle_cmd_message(char *topic, uint8_t *payload, unsigned int lengt
   } else if (method == "resetLocker") {
     bay_fsm_on_reset();
     ok = true;
-  } else if (method == "qrResult") {
-    // {"method":"qrResult","params":{"bay":1,"valid":true|false|"UNVERIFIED","code":"SPX123456"}}
-    JsonVariantConst v = params["valid"];
-    QrStatus q = QrStatus::NONE;
-    if (v.is<bool>()) q = v.as<bool>() ? QrStatus::VALID : QrStatus::INVALID;
-    else if (v.is<const char *>() && strcmp(v.as<const char *>(), "UNVERIFIED") == 0) q = QrStatus::UNVERIFIED;
-    if (q != QrStatus::NONE) {
-      bay_fsm_on_qr_result(q);
-      ok = true;
-    }
   } else if (method == "aiResult") {
     String cls_str = params["box_class"] | "";
     float conf = params["box_conf"] | 0.9f;
@@ -138,12 +99,6 @@ static void handle_cmd_message(char *topic, uint8_t *payload, unsigned int lengt
   } else if (method == "capture") {
     extra_url = String("http://") + WiFi.localIP().toString() + "/capture";
     ok = true;
-  } else if (method == "otaUpgrade") {
-    String url      = params["url"] | "";
-    String ver      = params["version"] | "";
-    String checksum = params["checksum"] | "";
-    String alg      = params["checksum_alg"] | "";
-    ok = ota_start_http(url, ver, checksum, alg);
   } else if (method == "reboot") {
     ok = true;
     s_pending_reboot = true;
@@ -200,19 +155,6 @@ void mqtt_clear_config() {
 
 void mqtt_link_request_publish_state() {
   s_force_pub = true;
-}
-
-void mqtt_link_publish_ota_state(const char *fw_state, const char *target_ver, const char *err_msg) {
-  if (!s_mqtt.connected()) return;
-  JsonDocument doc;
-  doc["fw_version"] = CAM_FW_VERSION;
-  doc["fw_state"]   = fw_state ? fw_state : "";
-  if (target_ver && target_ver[0] != '\0') doc["target_version"] = target_ver;
-  if (err_msg && err_msg[0] != '\0') doc["fw_error"] = err_msg;
-  String payload;
-  serializeJson(doc, payload);
-  s_mqtt.publish(TOPIC_OTA, payload.c_str(), false);
-  s_mqtt.loop();
 }
 
 bool mqtt_link_connected() {
@@ -277,13 +219,8 @@ void mqtt_link_loop() {
   s_mqtt.loop();
 
   FsmSnapshot snap = bay_fsm_get_snapshot();
-  if (snap.state == LockerState::VERIFYING && snap.qr_status == QrStatus::PENDING &&
-      snap.qr_seq != s_last_qr_seq) {
-    publish_need_qr(snap);
-  }
   if (snap.state != s_last_state ||
       snap.damaged_warning != s_last_warn ||
-      snap.qr_status != s_last_qr ||
       s_force_pub ||
       (now - s_last_pub_ms >= 15000)) {
     publish_state(snap);

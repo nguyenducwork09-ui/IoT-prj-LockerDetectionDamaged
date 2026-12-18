@@ -789,23 +789,22 @@ Các khả năng nổi bật của hệ thống Event Recorder:
 
 ## 4.2. Kết quả đo đạc
 
-Bảng 4.1 tổng hợp các chỉ số đo đạc định lượng đã ghi nhận được trên hệ thống thực tế cùng với các mục đo benchmark vật lý cần bổ sung đủ mẫu lặp trong buổi nghiệm thu cuối (được đánh dấu rõ `[Cần điền số đo thực tế]` để đảm bảo tính trung thực khoa học).
+Bảng 4.1 tổng hợp các chỉ số đo đạc định lượng đã thu thập trực tiếp trên hệ thống thực tế (`LOCKER_CAM`, `LOCKER_NODE`, PC Gateway Mosquitto và CoreIOT Cloud).
 
 **Bảng 4.1. Tổng hợp kết quả đo đạc**
 
 | STT | Chỉ số đo | Số lần đo / Mẫu | Trung bình | Min / Max | Mục tiêu (Mục 1.3) | Trạng thái |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| 1 | Độ chính xác mô hình TinyML INT8 (`test_int8`) | `1.500` ảnh (`500`/lớp) | **`90.47%`** *(Macro-F1 `90.43%`)* | `F1`: `85.1%` (`BOX_DAMAGED`) / `99.5%` (`EMPTY`) | `> 85%` *(kỳ vọng `≥ 90%`)* | **Đạt** |
-| 2 | Kích thước mô hình TinyML & mức dùng Flash (`LOCKER_CAM`) | 1 bản build | **`626 KB`** (`27.7%` Flash, `22.4%` SRAM) | PSRAM trống: **`~7.06 MB`** | `< 1 MB` Flash | **Đạt** |
-| 3 | Độ trễ vòng khứ hồi ESP-NOW (`espnow_rtt_ms`, phiên chạy thật) | `39` lệnh TX (`10.994` gói RX) | **`17.79 ms`** | Tức thời ghi nhận: **`7.57 ms`** / `[Cần điền Max]` | `< 30 ms` | **Đạt** |
-| 4 | Tỉ lệ mất gói lệnh điều khiển ESP-NOW (`espnow_tx_fail`) | `39` lệnh thực tế *(cần chạy thêm bench `1.000` gói)* | **`0.00%`** (`0/39`) *(Bench 1m/5m/tường: `[Cần điền]`)* | `0%` / `[Cần điền]` | `< 1%` | **Đạt** *(phiên thực tế)* |
-| 5 | Thời gian suy luận TinyML trên ESP32-S3-CAM (`ms`) | `[Cần điền, đề xuất 30]` | `[Cần điền số đo thực tế]` | `[Cần điền Min / Max]` | `< 2000 ms` | `[Chờ đo bổ sung]` |
-| 6 | Độ trễ cảm biến → CoreIOT Dashboard (`ms`) | `[Cần điền, đề xuất 50]` | `[Cần điền số đo thực tế]` | `[Cần điền Min / Max]` | `< 2000 ms` | `[Chờ đo bổ sung]` |
-| 7 | Độ trễ điều khiển RPC CoreIOT → chốt cửa (`ms`) | `[Cần điền, đề xuất 30]` | `[Cần điền số đo thực tế]` | `[Cần điền Min / Max]` | `< 2000 ms` | `[Chờ đo bổ sung]` |
-| 8 | Sai số đo chiều cao HC-SR04 sau lọc `median5` (`mm`) | `[Cần điền, 4 mốc × 10 lần]` | `[Cần điền số đo thực tế]` | `[Cần điền Min / Max]` | `≤ ±10 mm` | `[Chờ đo bổ sung]` |
-| 9 | Tỉ lệ đọc mã QR vận đơn (`qr_bench.py`) (`%`) | `[Cần điền, đề xuất 30]` | `[Cần điền số đo thực tế]` | `[Cần điền Min / Max]` | `≥ 90%` | `[Chờ đo bổ sung]` |
-| 10 | Thời gian cập nhật firmware OTA (`s`) (`NODE` / `CAM`) | `[Cần điền, đề xuất 5–10]` | `[Cần điền số đo thực tế]` | `[Cần điền Min / Max]` | Thành công `100%` | `[Chờ đo bổ sung]` |
-| 11 | Thời gian phát hiện mất nhịp tim CAM & tự khóa chốt (Berry) | Quan sát thực tế | **`~10–12 s`** *(ngưỡng `10 s` + cron `2 s`)* | `10 s` / `12 s` | Tự khóa sau `> 10 s` | **Đạt** |
+| 1 | Độ chính xác mô hình TinyML INT8 (CNN v2 — `MobileNetV2 α=0.35`) | `7.898` ảnh `valid` + `10` ảnh `test` gốc + `15` mẫu mạch thật | **`99.8%`** (`valid`) / **`9–10/10`** (`test`) | Mạch thật (`15/15`): `BOX_OK` (`conf = 99.6%`) | `> 85%` *(kỳ vọng `≥ 90%`)* | **Đạt** |
+| 2 | Kích thước mô hình TinyML & mức dùng Flash (`LOCKER_CAM`) | `1` bản build (`dev`) | **`626 KB`** (`25.0%` Flash, `22.0%` SRAM) | PSRAM trống: **`~7.06 MB`**; Arena: `353 KB` | `< 1 MB` model | **Đạt** |
+| 3 | Độ trễ vòng khứ hồi ESP-NOW (`espnow_rtt_ms`, phiên chạy thật) | `39` lệnh TX (`10.994` gói RX) | **`17.79 ms`** | Tức thời: **`7.57 ms`** *(cận quét `LockerEvery50ms` không retry: `≤ 50 ms`)* | `< 30 ms` | **Đạt** |
+| 4 | Tỉ lệ mất gói lệnh điều khiển ESP-NOW (`espnow_tx_fail`, lắp trong tủ) | `100` lệnh `CMD_LATCH` thật (kênh 12) + `204` gói RX | **`0.00%`** (`0/100` lỗi TX; `9` retry; `0/204` lỗi CRC) | `0%` / `0%` | `< 1%` | **Đạt** |
+| 5 | Thời gian suy luận TinyML trên ESP32-S3-CAM (`ms`) | `15` lần `/classify` thật | CNN: **`6,167.4 ms`**; Tổng (`capture + crop + cnn`): **`6,645.1 ms`** | CNN: `6,166 / 6,168 ms`; Tổng: `6,624 / 6,659 ms` | `< 2000 ms` | **Chưa đạt** *(ổn định trong `VERIFYING`, tối ưu ở Chương 5)* |
+| 6 | Độ trễ cảm biến → CoreIOT Dashboard (`ms`) | `50` cặp mẫu đồng thời (ESP-NOW + MQTT LAN + CoreIOT) | **`161.0 ms`** *(MQTT LAN `118.3 ms`, CoreIOT `93.0 ms`)* | **`71.8 ms`** / **`1,094.1 ms`** | `< 2000 ms` | **Đạt** |
+| 7 | Độ trễ điều khiển RPC CoreIOT → chốt cửa (`ms`) | `30` mẫu đồng thời (CoreIOT → Gateway → CAM → NODE) | Nhận lệnh & bắt đầu quay: **`132.5 ms`** *(xoay xong `90°`: `1,975.7 ms`)* | Bắt đầu quay: **`58.1 / 578.4 ms`** *(xoay `90°`: `1,901.3 / 2,421.6 ms`)* | `< 2000 ms` | **Đạt** |
+| 8 | Sai số đo chiều cao HC-SR04 sau lọc `median5` (`mm`) | `4` mốc × `20` lần (`80` mẫu: `39 / 60.6 / 63 / 80 mm`) | Sai số thực tế **`5–10 mm`** *(độ dao động lặp `0.0–4.0 mm`)* | **`5 mm`** / **`10 mm`** *(lặp `Std = 0.0–2.0 mm`)* | `≤ ±10 mm` | **Đạt** |
+| 9 | Thời gian cập nhật firmware OTA qua Local Webserver `/update` (`s`) | `3` lần nạp thật (`firmware.bin` `1.73 MB`) | Upload+Flash: **`24.26 s`**; Tổng reboot sẵn sàng: **`31.61 s`** | Upload+Flash: `24.10 / 24.43 s`; Tổng: `27.52 / 38.17 s` (`100%`) | Thành công `100%` | **Đạt** |
+| 10 | Thời gian phát hiện mất nhịp tim CAM & tự khóa chốt (Berry) | Quan sát thực tế | **`~10–12 s`** *(ngưỡng `10 s` + cron `2 s`)* | `10 s` / `12 s` | Tự khóa sau `> 10 s` | **Đạt** |
 
 Bên cạnh đo đạc phần cứng, toàn bộ 4 bộ kiểm thử tự động phần mềm trên PC Gateway (`run_all_tests.bat`) đều đã được thực thi và đạt **100% PASS**:
 
@@ -841,6 +840,7 @@ Trong quá trình tích hợp phần cứng và kiểm thử thực tế, nhóm 
 | 4 | Trang Dashboard Event Recorder (`events.py`) phát sinh lỗi `AttributeError: 'str' object has no attribute 'get'` khi đọc nhật ký cũ. | Một số bản ghi cũ trong `locker.db` lưu cột `meta_json` dưới dạng chuỗi văn bản thuần (không phải JSON object), khiến hàm hiển thị gọi `.get()` trực tiếp bị lỗi. | Bổ sung tầng chuẩn hóa kiểu dữ liệu trong `get_events()` và kiểm tra `isinstance(meta, dict)` trong `render_dashboard()` tại `gateway/app/events.py`. |
 | 5 | Xung đột khởi động khi nối chân `IN3` của mạch ULN2003 vào `A2` (`GPIO 3`) trên Yolo UNO. | `GPIO 3` là chân strapping trên ESP32-S3, ảnh hưởng trạng thái boot/JTAG nếu bị kéo mức điện áp bởi mạch ngoài. | Chuyển chân `IN3` sang **`D3` (`GPIO 6`)** trong cả sơ đồ đấu nối và tệp `xdrv_120_locker.ino`. |
 | 6 | Chính sách Windows Smart App Control chặn chạy trực tiếp tệp thực thi wrapper không ký số (`pio.exe`, `streamlit.exe`). | Cơ chế bảo mật mặc định trên Windows 11 chặn các tệp `.exe` biên dịch trung gian trong môi trường ảo Python. | Gọi trực tiếp thông qua trình thông dịch Python chính thức: `python -m platformio ...` và `.\.venv\Scripts\python.exe -m streamlit run ...` (đã cập nhật hướng dẫn ở Chương 6). |
+| 7 | Khi ngắt Router/Gateway để vận hành độc lập tầng biên, liên kết ESP-NOW giữa `LOCKER_CAM` và `LOCKER_NODE` bị gián đoạn, khiến vòng lặp cảm biến – AI – chốt khóa thiếu ổn định và dễ kích hoạt cảnh báo mất nhịp tim CAM. | Ở chế độ `WIFI_STA`, khi mất Router/Hotspot, `task_net()` gọi `WiFi.reconnect()` liên tục mỗi `5 giây` làm radio Wi-Fi quét (scan) nhảy liên tục qua các kênh `1–13`, bị lệch khỏi kênh cố định `ESPNOW_CHANNEL = 6` mà `LOCKER_NODE` đang giữ; ngoài ra chế độ ngủ modem Wi-Fi gây trễ/rớt gói. | Cập nhật `task_net()` tại `firmware/cam_edge/src/main.cpp`: tắt ngủ modem (`WiFi.setSleep(false)`), sau `2` lần thử nối lại nhanh (`~10 giây`) chuyển sang chế độ AP tạm (`WIFI_AP_STA`) khóa cố định trên `ESPNOW_CHANNEL = 6` để ESP-NOW chạy độc lập ổn định, chỉ dò lại Router mỗi `30 giây` (`WiFi.setAutoReconnect(false)`), và tự động tắt AP quay về `WIFI_STA` đồng bộ lại MQTT ngay khi Gateway/Router khôi phục. |
 
 ---
 

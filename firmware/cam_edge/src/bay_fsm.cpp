@@ -10,10 +10,6 @@
 static const char *NVS_FSM_NS = "locker_fsm";
 static constexpr uint32_t DEPOSIT_TIMEOUT_MS = 60000;
 static constexpr float    AI_CONF_THRESHOLD  = 0.70f;
-static constexpr bool     QR_CHECK_ENABLED   = false;  // Đã tắt kiểm tra QR: chỉ dựa vào TinyML (đổi true để bật lại)
-// VERIFYING (req Mục 4.2–4.3): khóa tủ khi hộp lành (conf ≥ 0.7) VÀ QR hợp lệ
-static constexpr uint32_t QR_WAIT_MS           = 6000;   // Gateway đọc QR tối đa 5 s (+1 s mạng)
-static constexpr uint8_t  QR_MAX_FAIL          = 2;      // QR sai QUÁ 2 lần -> REJECTED
 static constexpr uint32_t VERIFYING_TIMEOUT_MS = 30000;  // lưới an toàn: không bao giờ kẹt ở VERIFYING
 
 static SemaphoreHandle_t s_fsm_mutex = nullptr;
@@ -23,26 +19,10 @@ static FsmSnapshot s_snap = {
   false,
   BoxClass::UNKNOWN,
   0.0f,
-  0,
-  QrStatus::NONE,
-  0,
   0
 };
 static uint32_t s_state_entered_ms = 0;
 static bool     s_ai_done          = false;  // đã có kết quả TinyML cho lần gửi hàng này
-static uint32_t s_qr_req_ms        = 0;      // thời điểm gửi yêu cầu đọc QR gần nhất
-
-// Yêu cầu Gateway đọc QR: tăng seq, mqtt_link (task_net) thấy seq mới sẽ phát NEED_QR
-static void request_qr(uint32_t now_ms) {
-  if (!QR_CHECK_ENABLED) {
-    s_snap.qr_status = QrStatus::UNVERIFIED;
-    s_qr_req_ms = now_ms;
-    return;
-  }
-  s_snap.qr_status = QrStatus::PENDING;
-  s_snap.qr_seq++;
-  s_qr_req_ms = now_ms;
-}
 
 static void save_state_nvs() {
   Preferences prefs;
@@ -114,20 +94,16 @@ static void transition_to(LockerState next, uint32_t now_ms) {
                 s_snap.damaged_warning ? 1 : 0);
   s_snap.state = next;
   s_state_entered_ms = now_ms;
-  if (next == LockerState::VERIFYING) {   // lần kiểm định mới: xóa kết quả cũ, yêu cầu Gateway đọc QR
+  if (next == LockerState::VERIFYING) {   // lần kiểm định mới: xóa kết quả AI cũ
     s_ai_done = false;
     s_snap.last_box_class = BoxClass::UNKNOWN;
     s_snap.last_box_conf = 0.0f;
-    s_snap.qr_fail = 0;
-    request_qr(now_ms);
-  } else if (next != LockerState::OCCUPIED) {
-    s_snap.qr_status = QrStatus::NONE;    // OCCUPIED giữ lại qr_status để báo lên Gateway/CoreIOT
   }
   save_state_nvs();
   apply_state_actuators(next);
 }
 
-// Quyết định ở VERIFYING khi đã đủ thông tin (gọi với mutex đang giữ).
+// Quyết định ở VERIFYING khi đã có kết quả TinyML (gọi với mutex đang giữ).
 static void try_decide(uint32_t now_ms) {
   if (s_snap.state != LockerState::VERIFYING || !s_ai_done) return;
   const BoxClass cls = s_snap.last_box_class;
@@ -140,14 +116,12 @@ static void try_decide(uint32_t now_ms) {
     transition_to(LockerState::REJECTED, now_ms);
     return;
   }
-  // Hàng dễ vỡ bị móp: từ chối ngay, không cần chờ QR
+  // Hàng dễ vỡ bị móp: từ chối
   if (cls == BoxClass::BOX_DAMAGED && s_snap.fragile) {
     s_snap.damaged_warning = false;
     transition_to(LockerState::REJECTED, now_ms);
     return;
   }
-  // Còn lại phải có kết quả QR: VALID, hoặc UNVERIFIED (mất Gateway -> chỉ dựa vào TinyML, req Mục 4.2)
-  if (QR_CHECK_ENABLED && s_snap.qr_status != QrStatus::VALID && s_snap.qr_status != QrStatus::UNVERIFIED) return;
   // Hàng thông thường bị móp (Hướng 1): vẫn khóa nhận nhưng bật cờ cảnh báo + lưu ảnh bằng chứng
   s_snap.damaged_warning = (cls == BoxClass::BOX_DAMAGED);
   transition_to(LockerState::OCCUPIED, now_ms);
@@ -175,16 +149,6 @@ const char *bay_fsm_box_class_name(BoxClass c) {
   }
 }
 
-const char *bay_fsm_qr_status_name(QrStatus q) {
-  switch (q) {
-    case QrStatus::PENDING:    return "PENDING";
-    case QrStatus::VALID:      return "VALID";
-    case QrStatus::INVALID:    return "INVALID";
-    case QrStatus::UNVERIFIED: return "UNVERIFIED";
-    default:                   return "NONE";
-  }
-}
-
 void bay_fsm_init() {
   if (!s_fsm_mutex) {
     s_fsm_mutex = xSemaphoreCreateMutex();
@@ -200,9 +164,6 @@ void bay_fsm_init() {
     prefs.end();
   }
   s_state_entered_ms = millis();
-  if (s_snap.state == LockerState::VERIFYING) {
-    request_qr(s_state_entered_ms);   // mất điện giữa lúc kiểm định -> kiểm định lại từ đầu (main.cpp chạy lại AI)
-  }
   Serial.printf("[FSM] Init state=%s (fragile=%d, dmg_warn=%d)\n",
                 bay_fsm_state_name(s_snap.state),
                 s_snap.fragile ? 1 : 0,
@@ -286,32 +247,8 @@ void bay_fsm_on_ai_result(BoxClass cls, float conf) {
   s_snap.last_box_class = cls;
   s_snap.last_box_conf = conf;
   s_ai_done = true;
-  try_decide(millis());   // khóa chỉ khi QR cũng đã có kết quả (VALID / UNVERIFIED)
+  try_decide(millis());
 
-  if (s_fsm_mutex) xSemaphoreGive(s_fsm_mutex);
-}
-
-void bay_fsm_on_qr_result(QrStatus result) {
-  if (!QR_CHECK_ENABLED) return;
-  if (s_fsm_mutex && xSemaphoreTake(s_fsm_mutex, pdMS_TO_TICKS(500)) != pdTRUE) return;
-  // Chỉ nhận khi đang chờ (bỏ qua trả lời trễ / trùng)
-  if (s_snap.state == LockerState::VERIFYING && s_snap.qr_status == QrStatus::PENDING) {
-    const uint32_t now = millis();
-    Serial.printf("[FSM] QR: %s\n", bay_fsm_qr_status_name(result));
-    if (result == QrStatus::INVALID) {
-      s_snap.qr_fail++;
-      if (s_snap.qr_fail > QR_MAX_FAIL) {
-        s_snap.qr_status = QrStatus::INVALID;
-        s_snap.damaged_warning = false;
-        transition_to(LockerState::REJECTED, now);   // req: QR sai quá 2 lần -> REJECTED
-      } else {
-        request_qr(now);                             // shipper xoay mặt QR về phía camera, đọc lại
-      }
-    } else if (result == QrStatus::VALID || result == QrStatus::UNVERIFIED) {
-      s_snap.qr_status = result;
-      try_decide(now);
-    }
-  }
   if (s_fsm_mutex) xSemaphoreGive(s_fsm_mutex);
 }
 
@@ -322,19 +259,11 @@ void bay_fsm_tick(uint32_t now_ms) {
     s_snap.damaged_warning = false;
     transition_to(LockerState::EMPTY, now_ms);
   }
-  if (s_snap.state == LockerState::VERIFYING) {
-    // Gateway không trả lời (mất MQTT / Gateway tắt) -> chỉ dựa vào TinyML, qr_valid = UNVERIFIED
-    if (s_snap.qr_status == QrStatus::PENDING && now_ms - s_qr_req_ms >= QR_WAIT_MS) {
-      Serial.println("[FSM] Gateway không trả kết quả QR -> UNVERIFIED");
-      s_snap.qr_status = QrStatus::UNVERIFIED;
-      try_decide(now_ms);
-    }
+  if (s_snap.state == LockerState::VERIFYING && (now_ms - s_state_entered_ms >= VERIFYING_TIMEOUT_MS)) {
     // Lưới an toàn: TinyML lỗi / không ai gửi kết quả AI -> không kẹt ở VERIFYING, mở cửa cho shipper lấy lại hàng
-    if (s_snap.state == LockerState::VERIFYING && now_ms - s_state_entered_ms >= VERIFYING_TIMEOUT_MS) {
-      Serial.println("[FSM] VERIFYING quá thời gian -> REJECTED");
-      s_snap.damaged_warning = false;
-      transition_to(LockerState::REJECTED, now_ms);
-    }
+    Serial.println("[FSM] VERIFYING quá thời gian -> REJECTED");
+    s_snap.damaged_warning = false;
+    transition_to(LockerState::REJECTED, now_ms);
   }
   if (s_fsm_mutex) xSemaphoreGive(s_fsm_mutex);
 }

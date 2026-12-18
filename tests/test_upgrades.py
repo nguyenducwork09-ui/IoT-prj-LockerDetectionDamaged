@@ -123,7 +123,7 @@ def test_upgrades():
         sent_telemetry = []
         rpc_resps = []
         offline_pubs = []
-        bridge = LockerGatewayBridge(start_ota=False, db_path=test_db, overdue_sec=60)
+        bridge = LockerGatewayBridge(db_path=test_db, overdue_sec=60)
         bridge.coreiot.send_telemetry = lambda dev, vals, ts_ms=None: sent_telemetry.append((dev, dict(vals)))
         bridge.coreiot.send_rpc_response = lambda dev, rid, data: rpc_resps.append((dev, rid, dict(data)))
         bridge.local.publish = lambda topic, payload, qos=1, retain=False: offline_pubs.append((topic, payload))

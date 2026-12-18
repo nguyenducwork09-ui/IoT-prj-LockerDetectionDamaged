@@ -24,13 +24,6 @@ from dotenv import load_dotenv
 
 from coreiot_client import CoreIOTClient
 from offline_buffer import OfflineBuffer
-from ota_server import start_ota_server_background
-
-# Đọc QR vận đơn khi CAM gửi NEED_QR (gateway/ai/qr_service.py)
-_AI_DIR = _GATEWAY_DIR / "ai"
-if str(_AI_DIR) not in sys.path:
-    sys.path.insert(0, str(_AI_DIR))
-from qr_service import QrService
 
 try:
     from app import db as locker_db
@@ -50,7 +43,6 @@ DEV_CAM    = "LOCKER_CAM"
 class LockerGatewayBridge:
     def __init__(
         self,
-        start_ota: bool = True,
         db_path: str | None = None,
         evidence_dir: str | None = None,
         overdue_sec: int | None = None,
@@ -66,20 +58,14 @@ class LockerGatewayBridge:
         self.coreiot_port  = int(os.getenv("COREIOT_PORT", "1883"))
         self.coreiot_token = os.getenv("COREIOT_ACCESS_TOKEN", "")
 
-        self.ota_host    = os.getenv("OTA_HOST", "0.0.0.0")
-        self.ota_port    = int(os.getenv("OTA_PORT", "8000"))
-        self.ota_bin_dir = os.getenv("OTA_BIN_DIR", "gateway/ota_bins")
         self.buffer_db   = os.getenv("OFFLINE_BUFFER_DB", "gateway/offline_buffer.db")
 
         self.db_path = db_path or os.getenv("LOCKER_DB_PATH") or None
-        self.evidence_dir = Path(evidence_dir or os.getenv("QR_EVIDENCE_DIR", "gateway/evidence"))
+        self.evidence_dir = Path(evidence_dir or os.getenv("EVIDENCE_DIR") or os.getenv("QR_EVIDENCE_DIR") or "gateway/evidence")
         self.overdue_sec = overdue_sec if overdue_sec is not None else int(os.getenv("OVERDUE_THRESHOLD_SEC", "120"))
 
         if locker_db is not None:
             locker_db.init_db(self.db_path)
-
-        self.start_ota = start_ota
-        self._ota_srv = None
 
         self._lock = threading.Lock()
         self._state: dict[str, Any] = {
@@ -99,12 +85,6 @@ class LockerGatewayBridge:
         self._last_unlock_source = ""
         self._overdue_sent = False
         self._device_online: dict[str, bool] = {}
-
-        self.qr = QrService(
-            publish=lambda topic, payload: self.local.publish(topic, payload, qos=1),
-            db_path=self.db_path,
-            evidence_dir=str(self.evidence_dir),
-        )
 
         self.buffer = OfflineBuffer(self.buffer_db)
         self.coreiot = CoreIOTClient(
@@ -128,11 +108,6 @@ class LockerGatewayBridge:
         self.local.on_message = self._on_local_message
 
     def start(self) -> None:
-        if self.start_ota:
-            self._ota_srv = start_ota_server_background(
-                self.ota_host, self.ota_port, self.ota_bin_dir
-            )
-
         self.coreiot.connect_device(DEV_LOCKER)
         self.coreiot.connect_device(DEV_NODE)
         self.coreiot.connect_device(DEV_CAM)
@@ -151,9 +126,6 @@ class LockerGatewayBridge:
         self.local.loop_stop()
         self.local.disconnect()
         self.coreiot.stop()
-        if self._ota_srv:
-            self._ota_srv.shutdown()
-            self._ota_srv.server_close()
         self.buffer.close()
 
     # --- Mosquitto LAN handlers ---
@@ -227,8 +199,6 @@ class LockerGatewayBridge:
         elif topic == "local/locker_cam/state":
             self._handle_cam_state(data)
         elif topic == "local/locker_cam/event":
-            if data.get("event") == "NEED_QR":
-                self.qr.handle_need_qr(data, self._cam_ip)   # chạy thread riêng, trả qrResult về CAM
             self.coreiot.send_telemetry(DEV_LOCKER, data)
         elif topic == "local/locker_cam/rpc_resp":
             self._handle_cam_rpc_resp(data)
@@ -362,8 +332,6 @@ class LockerGatewayBridge:
             self._state["box_conf"] = float(data.get("box_conf", 0.0))
             self._state["fragile"] = bool(data.get("fragile", False))
             self._state["damaged_warning"] = bool(data.get("damaged_warning", False))
-            if "qr_valid" in data:
-                self._state["qr_valid"] = data["qr_valid"]   # true / false / "UNVERIFIED" / null
             if "height_cm" in data:
                 self._state["height_cm"] = float(data["height_cm"])
 
@@ -419,7 +387,6 @@ class LockerGatewayBridge:
         locked_int = 1 if locker_payload.get("locked", True) else 0
         damaged_warning = bool(locker_payload.get("damaged_warning", False))
         fragile = bool(locker_payload.get("fragile", False))
-        qr_valid = locker_payload.get("qr_valid")
 
         if fsm_state == "EMPTY":
             locker_db.update_locker_state(
@@ -461,7 +428,6 @@ class LockerGatewayBridge:
                     "tracking_code": tracking,
                     "box_class": box_class,
                     "box_conf": round(box_conf, 3),
-                    "qr_valid": qr_valid,
                     "damaged_warning": damaged_warning,
                 },
                 db_path=self.db_path,
@@ -802,16 +768,6 @@ class LockerGatewayBridge:
                 self.local.publish("cmnd/locker_node/Color", "FF0000", qos=1)
                 self.local.publish("cmnd/locker_node/Buzzer", "5,1", qos=1)
                 self.coreiot.send_rpc_response(device, req_id, {"result": "ok"})
-            elif method == "otaUpgrade":
-                url = str(params.get("url", ""))
-                if url:
-                    self.local.publish("cmnd/locker_node/OtaUrl", url, qos=1)
-                    self.local.publish("cmnd/locker_node/Upgrade", "1", qos=1)
-                    self.coreiot.send_rpc_response(device, req_id, {"result": "ok"})
-                else:
-                    self.coreiot.send_rpc_response(
-                        device, req_id, {"result": "error", "msg": "missing url"}
-                    )
             else:
                 self.coreiot.send_rpc_response(
                     device, req_id, {"result": "error", "msg": f"unknown method {method}"}
@@ -825,10 +781,9 @@ class LockerGatewayBridge:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Smart Parcel Locker Gateway Bridge")
-    parser.add_argument("--no-ota", action="store_true", help="Không chạy HTTP OTA server")
-    args = parser.parse_args()
+    parser.parse_args()
 
-    bridge = LockerGatewayBridge(start_ota=not args.no_ota)
+    bridge = LockerGatewayBridge()
     bridge.start()
     try:
         while True:

@@ -56,7 +56,6 @@ EVENT_TYPES = {
     "PICKUP": {"label": "Nhận hàng", "pill": "pill-info", "color": "#3b82f6"},
     "LOCK": {"label": "Đóng tủ từ xa", "pill": "pill-info", "color": "#2563eb"},
     "DAMAGED": {"label": "Hàng móp", "pill": "pill-warn", "color": "#f59e0b"},
-    "QR_MISMATCH": {"label": "Sai mã QR", "pill": "pill-warn", "color": "#f59e0b"},
     "TAMPER": {"label": "Phá tủ", "pill": "pill-danger", "color": "#ef4444"},
     "OTP_BRUTEFORCE": {"label": "Dò mã OTP", "pill": "pill-danger", "color": "#ef4444"},
     "OTP_REISSUE_REQ": {"label": "Yêu cầu cấp OTP", "pill": "pill-warn", "color": "#f59e0b"},
@@ -68,7 +67,7 @@ EVENT_TYPES = {
 EVENT_GROUPS = {
     "ALL": ("Tất cả sự kiện", None),
     "DELIVERY": ("Giao & nhận hàng (DEPOSIT / PICKUP / LOCK / Cấp OTP)", ["DEPOSIT", "PICKUP", "LOCK", "OTP_REISSUE"]),
-    "ISSUE": ("Bất thường & Hỗ trợ (Hàng móp / Sai QR / Quá hạn / Yêu cầu OTP)", ["DAMAGED", "QR_MISMATCH", "OVERDUE", "OTP_REISSUE_REQ"]),
+    "ISSUE": ("Bất thường & Hỗ trợ (Hàng móp / Quá hạn / Yêu cầu OTP)", ["DAMAGED", "OVERDUE", "OTP_REISSUE_REQ"]),
     "SECURITY": ("An ninh & Thiết bị (Phá tủ / Dò OTP / Mất kết nối)", ["TAMPER", "OTP_BRUTEFORCE", "DEVICE_OFFLINE"]),
 }
 
@@ -151,11 +150,10 @@ def get_events(
 def seed_sample_events(db_path: str = None):
     """Tạo bộ dữ liệu mẫu gồm đủ 8 loại sự kiện để kiểm thử giao diện."""
     samples = [
-        ("DEPOSIT", 1, "", {"tracking_code": "SPX123456", "box_class": "BOX_OK", "box_conf": 0.95, "qr_code": "SPX123456", "qr_valid": True}),
+        ("DEPOSIT", 1, "", {"tracking_code": "SPX123456", "box_class": "BOX_OK", "box_conf": 0.95}),
         ("PICKUP", 1, "", {"tracking_code": "SPX123456", "method": "OTP", "user": "Nguyen Van A"}),
         ("DAMAGED", 1, "", {"tracking_code": "GHN999111", "box_class": "BOX_DAMAGED", "box_conf": 0.91, "alert": "Hộp móp góc trái"}),
-        ("QR_MISMATCH", 1, "", {"expected": "VNP555666", "detected": "UNKNOWN_CODE_88", "reason": "QR không khớp mã đơn"}),
-        ("DEPOSIT", 1, "", {"tracking_code": "GHN888999", "box_class": "BOX_OK", "box_conf": 0.97, "qr_code": "GHN888999", "qr_valid": True}),
+        ("DEPOSIT", 1, "", {"tracking_code": "GHN888999", "box_class": "BOX_OK", "box_conf": 0.97}),
         ("OTP_BRUTEFORCE", 1, "", {"tracking_code": "GHN888999", "failed_attempts": 3, "lock_duration_sec": 60}),
         ("OVERDUE", 1, "", {"tracking_code": "GHN888999", "hours_in_locker": 49.5, "threshold_hours": 48}),
         ("TAMPER", 1, "", {"alert": "Tủ khóa nhưng mất hàng bất thường", "sensors": "IR=0, Ultrasonic=20cm"}),
@@ -178,7 +176,7 @@ def generate_svg_preview(event_type: str, meta: dict) -> str:
     elif event_type == "DEPOSIT":
         stroke = "#10b981"
         tag = f"BOX_OK · {float(conf)*100:.0f}%"
-    elif event_type in ("QR_MISMATCH", "OVERDUE"):
+    elif event_type == "OVERDUE":
         stroke = "#f59e0b"
         tag = event_type
     else:
@@ -216,12 +214,6 @@ def _format_event_summary(event_type: str, meta: dict) -> str:
     if "box_class" in meta:
         conf_txt = f" ({float(meta['box_conf'])*100:.0f}%)" if "box_conf" in meta else ""
         parts.append(f"AI: <b style='color:#f1f5f9;'>{html.escape(str(meta['box_class']))}{conf_txt}</b>")
-    if meta.get("qr_valid") is True:
-        parts.append("QR: <span style='color:#34d399;'>Khớp vận đơn</span>")
-    elif event_type == "QR_MISMATCH":
-        exp = html.escape(str(meta.get("expected", "?")))
-        det = html.escape(str(meta.get("detected", "?")))
-        parts.append(f"Mong đợi <b>{exp}</b> · Đọc được <span style='color:#fbbf24;'>{det}</span>")
     if "method" in meta:
         parts.append(f"Mở bằng: <b style='color:#f1f5f9;'>{html.escape(str(meta['method']))}</b>")
     if "user" in meta:

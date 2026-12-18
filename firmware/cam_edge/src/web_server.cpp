@@ -83,8 +83,6 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   <button onclick="fsmAct('reserve',1)">1b. Mở gửi hàng (Dễ vỡ)</button>
   <button onclick="fsmAct('ai_ok',0)">2a. Giả lập AI: BOX_OK</button>
   <button onclick="fsmAct('ai_dmg',0)">2b. Giả lập AI: BOX_DAMAGED</button>
-  <button onclick="fsmAct('qr_ok',0)">2c. Giả lập QR: hợp lệ</button>
-  <button onclick="fsmAct('qr_bad',0)">2d. Giả lập QR: sai</button>
   <button onclick="fsmAct('unlock',0)">3. Mở lấy hàng (OTP đúng)</button>
   <button onclick="fsmAct('reset',0)" style="background:#dc2626">Reset về EMPTY</button>
 </div>
@@ -346,7 +344,6 @@ static void handle_status() {
   doc["mqtt_connected"] = mqtt_link_connected();
   doc["mqtt_host"] = mcfg.host;
   doc["fsm_state"] = bay_fsm_state_name(fsm.state);
-  doc["qr_status"] = bay_fsm_qr_status_name(fsm.qr_status);
   doc["box_class"] = bay_fsm_box_class_name(fsm.last_box_class);
   doc["box_conf"] = fsm.last_box_conf;
   doc["tinyml_ready"] = tinyml_ready();
@@ -527,10 +524,6 @@ static void handle_fsm_post() {
     bay_fsm_on_ai_result(BoxClass::BOX_OK, 0.95f);
   } else if (act == "ai_dmg") {
     bay_fsm_on_ai_result(BoxClass::BOX_DAMAGED, 0.92f);
-  } else if (act == "qr_ok") {
-    bay_fsm_on_qr_result(QrStatus::VALID);
-  } else if (act == "qr_bad") {
-    bay_fsm_on_qr_result(QrStatus::INVALID);
   } else {
     ok = false;
   }

@@ -33,7 +33,7 @@ def test_bridge_db_otp_events_integration():
     published_local: list[tuple[str, str]] = []
 
     try:
-        bridge = LockerGatewayBridge(start_ota=False, db_path=test_db, overdue_sec=1)
+        bridge = LockerGatewayBridge(db_path=test_db, overdue_sec=1)
         bridge.coreiot.send_telemetry = lambda dev, vals, ts_ms=None: sent_telemetry.append((dev, dict(vals)))
         bridge.coreiot.send_attributes = lambda dev, attrs: sent_attrs.append((dev, dict(attrs)))
         bridge.local.publish = lambda topic, payload, qos=1, retain=False: published_local.append((topic, payload))
@@ -47,7 +47,6 @@ def test_bridge_db_otp_events_integration():
             "state": "OCCUPIED",
             "box_class": "BOX_OK",
             "box_conf": 0.94,
-            "qr_valid": True,
             "height_cm": 8.5,
             "espnow_ok": True,
         })
