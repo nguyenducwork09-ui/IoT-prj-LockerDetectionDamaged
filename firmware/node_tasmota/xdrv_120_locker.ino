@@ -61,6 +61,13 @@ static uint32_t s_last_tx_hb_ms = 0;
 static uint32_t s_last_cam_hb_ms = 0;
 static uint8_t  s_tick_50ms = 0;
 
+static volatile uint8_t s_tx_fail_streak = 0;
+static uint8_t  s_send_err_streak = 0;
+static bool     s_was_wifi_connected = false;
+static int      s_last_wifi_channel = -1;
+static uint32_t s_last_reinit_ms = 0;
+static uint32_t s_pending_reinit_ms = 0;
+
 // --- Tính trung vị 5 mẫu ---
 static uint16_t median5(const uint16_t *arr) {
   uint16_t b[5];
@@ -130,6 +137,20 @@ struct LockerEspNow {
     xQueueSend(s_rx_queue, &msg, 0);  // Callback chạy trong task Wi-Fi (không phải ISR) -> dùng xQueueSend, không chờ
   }
 #endif
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+  static void on_send(const esp_now_send_info_t *tx_info, esp_now_send_status_t status) {
+    (void)tx_info;
+#else
+  static void on_send(const uint8_t *mac_addr, esp_now_send_status_t status) {
+    (void)mac_addr;
+#endif
+    if (status == ESP_NOW_SEND_SUCCESS) {
+      s_tx_fail_streak = 0;
+    } else if (s_tx_fail_streak < 255) {
+      s_tx_fail_streak++;
+    }
+  }
 };
 
 static void espnow_register_peer(const uint8_t *mac) {
@@ -141,20 +162,31 @@ static void espnow_register_peer(const uint8_t *mac) {
   esp_now_add_peer(&peer);
 }
 
-static void espnow_init_locker() {
-  if (s_espnow_ready) return;
-  static uint32_t s_last_try_ms = 0;
-  if (millis() - s_last_try_ms < 1000) return;  // Thử lại mỗi 1 s cho tới khi driver Wi-Fi sẵn sàng
-  s_last_try_ms = millis();
-  if (WiFi.getMode() == WIFI_OFF) return;
+static void espnow_reinit_locker(const char *reason) {
+  const uint32_t now = millis();
+  if (now - s_last_reinit_ms < 2500) return;  // Giới hạn tần suất tránh re-init liên tục
+  if (WiFi.getMode() == WIFI_OFF) {
+    s_espnow_ready = false;
+    return;
+  }
+  s_last_reinit_ms = now;
+  esp_now_deinit();
+  s_espnow_ready = false;
   if (esp_now_init() != ESP_OK) {
-    AddLog(LOG_LEVEL_ERROR, PSTR("LCK: esp_now_init failed"));
+    AddLog(LOG_LEVEL_ERROR, PSTR("LCK: esp_now_init failed (%s)"), reason ? reason : "");
     return;
   }
   esp_now_register_recv_cb(LockerEspNow::on_recv);
-  espnow_register_peer(s_cam_mac);
+  esp_now_register_send_cb(LockerEspNow::on_send);
+  static const uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  espnow_register_peer(kBroadcastMac);
+  if (s_cam_mac[0] != 0xFF) {
+    espnow_register_peer(s_cam_mac);
+  }
+  s_tx_fail_streak = 0;
+  s_send_err_streak = 0;
   s_espnow_ready = true;
-  AddLog(LOG_LEVEL_INFO, PSTR("LCK: ESP-NOW ready (ch=%d)"), WiFi.channel());
+  AddLog(LOG_LEVEL_INFO, PSTR("LCK: ESP-NOW ready [%s] (ch=%d)"), reason ? reason : "", WiFi.channel());
 }
 
 // Khi chưa nối được router: ép radio về ESPNOW_CHANNEL (cố gắng tối đa; đáng tin nhất là đặt router cố định kênh này)
@@ -166,6 +198,16 @@ static void espnow_enforce_channel() {
   esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
 }
 
+static void espnow_send_pkt(const void *buf, size_t len) {
+  if (!s_espnow_ready) return;
+  esp_err_t err = esp_now_send(s_cam_mac, (const uint8_t *)buf, len);
+  if (err != ESP_OK) {
+    if (s_send_err_streak < 255) s_send_err_streak++;
+  } else {
+    s_send_err_streak = 0;
+  }
+}
+
 static void send_ack(uint16_t seq) {
   if (!s_espnow_ready) return;
   edge_cmd_t ack = {};
@@ -173,7 +215,7 @@ static void send_ack(uint16_t seq) {
   ack.type = MSG_ACK;
   ack.seq  = seq;
   ack.crc8 = proto_crc8(&ack, sizeof(ack) - 1);
-  esp_now_send(s_cam_mac, (const uint8_t *)&ack, sizeof(ack));
+  espnow_send_pkt(&ack, sizeof(ack));
 }
 
 static void send_heartbeat() {
@@ -183,7 +225,7 @@ static void send_heartbeat() {
   hb.type = MSG_HEARTBEAT;
   hb.seq  = s_tx_seq++;
   hb.crc8 = proto_crc8(&hb, sizeof(hb) - 1);
-  esp_now_send(s_cam_mac, (const uint8_t *)&hb, sizeof(hb));
+  espnow_send_pkt(&hb, sizeof(hb));
 }
 
 static void send_node_status(bool force_changed) {
@@ -198,7 +240,7 @@ static void send_node_status(bool force_changed) {
   pkt.height_mm = s_height_mm;
   pkt.latch_pos = s_latch_pos;
   pkt.crc8      = proto_crc8(&pkt, sizeof(pkt) - 1);
-  esp_now_send(s_cam_mac, (const uint8_t *)&pkt, sizeof(pkt));
+  espnow_send_pkt(&pkt, sizeof(pkt));
 }
 
 static void process_rx_queue() {
@@ -296,14 +338,46 @@ static void LockerLoop() {
 
 // --- Chu kỳ 50 ms: đọc cảm biến mỗi 100 ms, gửi ESP-NOW 5 Hz, xử lý Queue ---
 static void LockerEvery50ms() {
+  const uint32_t now = millis();
+  const wifi_mode_t wmode = WiFi.getMode();
+  const bool wifi_ok = (WiFi.status() == WL_CONNECTED);
+  const int ch = WiFi.channel();
+
+  if (wmode == WIFI_OFF) {
+    s_espnow_ready = false;
+  }
+  if (wifi_ok != s_was_wifi_connected) {
+    s_was_wifi_connected = wifi_ok;
+    s_pending_reinit_ms = now + (wifi_ok ? 600 : 1000);
+  }
+  if (ch > 0 && ch != s_last_wifi_channel) {
+    s_last_wifi_channel = ch;
+    if (wifi_ok && s_espnow_ready) {
+      s_pending_reinit_ms = now + 500;
+    }
+  }
+
+  // Tự khôi phục ESP-NOW khi khởi tạo, đổi trạng thái/kênh Wi-Fi, lỗi TX liên tiếp hoặc mất heartbeat CAM
   if (!s_espnow_ready) {
-    espnow_init_locker();  // Không còn phụ thuộc WL_CONNECTED -> ESP-NOW chạy cả khi mất router
-  } else {
+    espnow_reinit_locker("init");
+  } else if (s_pending_reinit_ms != 0 && (int32_t)(now - s_pending_reinit_ms) >= 0) {
+    s_pending_reinit_ms = 0;
+    espnow_reinit_locker("wifi_chg");
+  } else if (s_send_err_streak >= 3 || s_tx_fail_streak >= 10) {
+    if (s_cam_mac[0] != 0xFF && (now - s_last_cam_hb_ms > 5000)) {
+      memset(s_cam_mac, 0xFF, 6);  // Quay về broadcast nếu CAM đổi MAC (AP <-> STA) hoặc không phản hồi
+    }
+    espnow_reinit_locker("tx_err");
+  } else if ((now - s_last_cam_hb_ms > 8000) && (now - s_last_reinit_ms >= 8000)) {
+    memset(s_cam_mac, 0xFF, 6);
+    espnow_reinit_locker("hb_lost");
+  }
+
+  if (s_espnow_ready && !wifi_ok) {
     espnow_enforce_channel();
   }
   process_rx_queue();
 
-  const uint32_t now = millis();
   s_tick_50ms++;
   if ((s_tick_50ms & 0x01) == 0) {
     // Mỗi 100 ms: đọc IR + HC-SR04
