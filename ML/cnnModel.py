@@ -39,6 +39,49 @@ def use_backend(name: str) -> None:
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 
+# --------------------------------------------------------------------------- đánh giá
+# (trước đây import từ mainModel.py – model MLP cũ; nay để ngay đây để cnnModel.py tự chạy được)
+def macro_f1(y: np.ndarray, pred: np.ndarray) -> float:
+    """Macro-F1 (argmax) trên các lớp có mặt trong y – cùng định nghĩa với evaluate()."""
+    f = []
+    for c in np.unique(y):
+        tp = np.sum((pred == c) & (y == c))
+        den = np.sum(pred == c) + np.sum(y == c)
+        f.append(2 * tp / den if den else 0.0)
+    return float(np.mean(f))
+
+
+def evaluate(y: np.ndarray, pred: np.ndarray) -> dict:
+    from imgToDF import LABELS
+    n = len(LABELS)
+    cm = np.zeros((n, n), dtype=int)
+    for a, b in zip(y, pred):
+        cm[a, b] += 1
+    per = {}
+    for k, name in enumerate(LABELS):
+        if cm[k].sum() == 0 and cm[:, k].sum() == 0:
+            continue
+        p = cm[k, k] / max(cm[:, k].sum(), 1)
+        r = cm[k, k] / max(cm[k].sum(), 1)
+        per[name] = dict(precision=round(float(p), 3), recall=round(float(r), 3),
+                         f1=round(float(2 * p * r / max(p + r, 1e-12)), 3), support=int(cm[k].sum()))
+    present = [v for v in per.values() if v["support"] > 0]
+    return dict(accuracy=round(float((y == pred).mean()), 4),
+                macro_f1=round(float(np.mean([v["f1"] for v in present])), 4),
+                per_class=per, confusion_matrix=cm.tolist())
+
+
+def print_eval(name: str, ev: dict) -> None:
+    from imgToDF import LABELS
+    print(f"\n[{name}] accuracy {ev['accuracy']:.3f}  macro-F1 {ev['macro_f1']:.3f}")
+    for k, v in ev["per_class"].items():
+        print(f"   {k:<12} precision {v['precision']:.3f}  recall {v['recall']:.3f}  "
+              f"f1 {v['f1']:.3f}  (n={v['support']})")
+    print("   ma trận nhầm lẫn (hàng = thật, cột = đoán):", "  ".join(LABELS))
+    for k, row in enumerate(ev["confusion_matrix"]):
+        print(f"   {LABELS[k]:<12} {row}")
+
+
 # --------------------------------------------------------------------------- dữ liệu
 def load_split(data: Path, split: str):
     """-> (ảnh uint8 (N, S, S, 1), nhãn (N,)) hoặc None nếu không có split."""
@@ -119,7 +162,6 @@ def cmd_train(a) -> None:
     import keras
     import torch
     from imgToDF import LABELS, ImageToDataFrame, preproc_fingerprint
-    from mainModel import evaluate, macro_f1, print_eval
 
     dev = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
     print(f"Keras {keras.__version__} backend={keras.backend.backend()} | torch {torch.__version__} | "
@@ -232,7 +274,6 @@ def cmd_train(a) -> None:
 def cmd_export(a) -> None:
     use_backend("tensorflow")
     import tensorflow as tf
-    from mainModel import evaluate, print_eval
 
     mdir = Path(a.model)
     cfg = json.loads((mdir / "config.json").read_text(encoding="utf-8"))

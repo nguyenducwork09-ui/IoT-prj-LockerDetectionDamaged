@@ -2,14 +2,14 @@
 
 Model chạy trên **LOCKER_CAM (ESP32-S3-CAM)** ở bước `VERIFYING` của FSM, để kiểm tra hộp vừa đặt vào ngăn có nguyên vẹn không.
 
-|                                    |                                                                                          |
-| ---------------------------------- | ---------------------------------------------------------------------------------------- |
-| Kiến trúc                        | MobileNetV2 α = 0.35, học chuyển giao từ ImageNet (lớp conv đầu gộp RGB → xám) |
-| **Đầu vào**               | **ảnh xám 96 × 96** (1 kênh), giá trị 0..255                                 |
-| Đầu ra                           | xác suất 3 lớp, theo thứ tự `EMPTY`, `BOX_OK`, `BOX_DAMAGED`                  |
-| Định dạng trên ESP32           | TFLite INT8 (2 lớp đầu giữ float để ít sai số), 626 KB, nhúng vào firmware     |
-| Độ chính xác (bản INT8)       | valid **99,8 %** (7.898 ảnh); test 9–10/10 ảnh gốc (xem mục 3)                     |
-| Dữ liệu train                    | `ML/dataset` (bản 08/12/2026): 45.010 ảnh 800×600 tăng cường từ 39 ảnh chụp thật |
+|                              |                                                                                              |
+| ---------------------------- | -------------------------------------------------------------------------------------------- |
+| Kiến trúc                  | MobileNetV2 α = 0.35, học chuyển giao từ ImageNet (lớp conv đầu gộp RGB → xám)     |
+| **Đầu vào**         | **ảnh xám 96 × 96** (1 kênh), giá trị 0..255                                     |
+| Đầu ra                     | xác suất 3 lớp, theo thứ tự `EMPTY`, `BOX_OK`, `BOX_DAMAGED`                      |
+| Định dạng trên ESP32     | TFLite INT8 (2 lớp đầu giữ float để ít sai số), 626 KB, nhúng vào firmware         |
+| Độ chính xác (bản INT8) | valid **99,8 %** (7.898 ảnh); test 9–10/10 ảnh gốc (xem mục 3)                    |
+| Dữ liệu train              | `ML/dataset` (bản 08/12/2026): 45.010 ảnh 800×600 tăng cường từ 39 ảnh chụp thật |
 
 > **Khác với model cũ (`ML/model_cnn`):** model cũ tìm hộp trước (grabcut / trừ ảnh nền) rồi mới cắt hộp đưa vào CNN. Hộp nghiêng hoặc bóng đổ làm bước tìm hộp sai thì cả hệ thống sai theo. Model v2 **nhìn cả vùng ROI của ngăn tủ** và tự học cả 3 lớp, nên không còn bước tìm hộp và không cần chụp ảnh nền.
 
@@ -77,10 +77,10 @@ Cách FSM dùng kết quả (`src/main.cpp`, `src/bay_fsm.cpp`):
 
 Train ngày 08/12/2026 trên `ML/dataset` mới (log: `ML/cnn_train_v2.log`). Dừng sớm ở epoch 43, chọn epoch 31.
 
-| Tập                              | Số ảnh | Float32 (PC) | INT8 (chạy trên ESP32) |
-| --------------------------------- | -----: | -----------: | -----------------------: |
-| valid                             |  7.898 |       99,9 % |                   99,8 % |
-| test (ảnh gốc, không chỉnh sửa) |     10 |    10/10 |                 9–10/10 |
+| Tập                                 | Số ảnh | Float32 (PC) | INT8 (chạy trên ESP32) |
+| ------------------------------------ | -------: | -----------: | -----------------------: |
+| valid                                |    7.898 |       99,9 % |                   99,8 % |
+| test (ảnh gốc, không chỉnh sửa) |       10 |        10/10 |                 9–10/10 |
 
 Ma trận nhầm lẫn của bản INT8 trên valid (hàng = thật, cột = đoán):
 
@@ -100,7 +100,7 @@ Trên tập test 10 ảnh, có 1 ảnh hộp móp nằm sát ngưỡng: bước 
 
 **Đọc kết quả cho đúng:** con số 99,8 % **lạc quan hơn thực tế nhiều**. Cả dataset sinh ra từ 37 ảnh hộp và **chỉ 2 ảnh ngăn trống**. Valid của hộp tách theo ảnh gốc nên không trùng hộp với train, nhưng vẫn cùng tủ, cùng góc camera, cùng kiểu ánh sáng. Valid của `EMPTY` lại là ảnh sinh từ chính 2 khung hình có trong train. Muốn biết độ chính xác thật thì phải chụp ảnh mới từ camera trong tủ và chạy `eval_cnn.py --images` (mục 5).
 
-## 4. Các file trong thư mục
+## 4. Các file trong `ML/model_cnn_v2/` (do bước train sinh ra)
 
 | File                    | Dùng cho                                                                                                                                                                                                                                         |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -195,29 +195,55 @@ manifest: dùng 45010/45010 ảnh trong metadata, bỏ qua 10000 ảnh không c�
 
 ### 6.2. Các bước train lại
 
-```bash
+Các file Python cần có trong `ML/`: `imgToDF.py`, `cnnModel.py`, `eval_cnn.py`, và thư viện C `firmware/cam_edge/lib/img2feat` (để `--engine c` chạy được). `cnnModel.py` không cần file nào khác trong `ML/`.
+
+Lệnh dưới đây viết cho **PowerShell**, chạy ở thư mục gốc repo. Mỗi lệnh vừa in tiến độ ra màn hình vừa ghi vào file log.
+
+```powershell
 # 1. Ảnh -> DataFrame 96x96 xám, tiền xử lý bằng đúng mã C của ESP32
 #    (khoảng 10 phút cho 45k ảnh 800x600). Ghi đè ML/data_v2/{train,valid,test}.parquet
-.venv/Scripts/python.exe ML/imgToDF.py build ML/dataset -o ML/data_v2 \
-    --locate none --engine c --standardize none
+#    Các file .parquet KHÔNG có trong git (quá 100 MB) -> clone repo về phải chạy bước này trước.
+.venv\Scripts\python.exe ML\imgToDF.py build ML\dataset -o ML\data_v2 --locate none --engine c --standardize none 2>&1 | Tee-Object ML\build_data_v2.log
 
 # 2. Train + export INT8 + sinh cnn_model_data.h vào ML/model_cnn_v2
-#    (khoảng 70 phút cho 37k ảnh trên RTX 3050). Log đầy đủ ghi vào ML/cnn_train_v2.log
-.venv/Scripts/python.exe ML/cnnModel.py train --data ML/data_v2 --out ML/model_cnn_v2 \
-    > ML/cnn_train_v2.log 2>&1
+#    (khoảng 70 phút cho 37k ảnh trên RTX 3050).
+.venv\Scripts\python.exe ML\cnnModel.py train --data ML\data_v2 --out ML\model_cnn_v2 2>&1 | Tee-Object ML\cnn_train_v2.log
 
 # 3. (khuyên dùng) kiểm tra độ bền khi xoay ảnh và xem các ảnh đoán sai
-.venv/Scripts/python.exe ML/eval_cnn.py --model ML/model_cnn_v2 --data ML/data_v2
+.venv\Scripts\python.exe ML\eval_cnn.py --model ML\model_cnn_v2 --data ML\data_v2 --split valid
 
 # 4. Build và nạp lại firmware: platformio.ini đã trỏ -I../../ML/model_cnn_v2, không cần sửa gì
-cd firmware/cam_edge && pio run -t upload
+cd firmware\cam_edge; pio run -t upload
 ```
+
+Khi đang train, màn hình in từng epoch, ví dụ:
+
+```
+train 37102 | valid 7898 | ảnh 96x96 xám | class weight {...}
+  [head    ] epoch   1  loss 0.312 acc 0.871 | valid loss 0.182 acc 0.925 F1 0.921 | 182.4s  *
+  ...
+Huấn luyện xong trong 4209s, epoch tốt nhất 31 (valid F1 0.999)
+>>> Export TFLite INT8 (backend TensorFlow):
+...
+Đã lưu: ML\model_cnn_v2\box_cnn_int8.tflite, ML\model_cnn_v2\model.meta, ML\model_cnn_v2\cnn_model_data.h
+```
+
+Nếu lệnh kết thúc ngay mà không có dòng `epoch` nào, đọc `Traceback` ở cuối log. Lỗi thường gặp:
+
+| Lỗi                                             | Cách sửa                                                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `Cần ML\data_v2/train và ML\data_v2/valid`   | Chưa chạy bước 1                                                                                   |
+| `No module named 'cv2'` / `'keras'`          | Đang dùng sai Python. Dùng `.venv\Scripts\python.exe`                                             |
+| `Không thấy GPU CUDA`                        | Driver NVIDIA hoặc bản torch chưa có CUDA; thêm `--allow-cpu` nếu chấp nhận train rất chậm |
+| `Thư mục lớp không ánh xạ được nhãn` | Thêm tên thư mục vào `FOLDER_TO_LABEL` (mục 6.1)                                               |
 
 Kết quả nằm cuối `ML/cnn_train_v2.log` (valid/test, bản float và INT8) và trong `ML/model_cnn_v2/metrics.json`. Sau khi nạp firmware, mở `http://<ip-cam>/model` để kiểm tra model mới đã lên board.
 
+**Firmware cần `ML/model_cnn_v2/cnn_model_data.h` để build.** Đừng xóa thư mục `ML/model_cnn_v2`. Lỡ xóa thì chạy lại bước 2, hoặc lấy lại từ git: `git restore ML/model_cnn_v2`.
+
 **Không được đổi tham số tiền xử lý một mình.** `--size`, `--rgb`, `--locate`, `--resize-mode`, `--standardize` phải khớp với `src/tinyml.cpp` (đang là 96, xám, `none`, `stretch`, `none`). Nếu đổi thì phải sửa `tinyml.cpp` theo, nếu không firmware sẽ đưa vào model ảnh khác với ảnh lúc train. Hash `CNN_MODEL_PREPROC_HASH` trong `.h` ghi lại cấu hình này. Khi chỉ đổi dữ liệu thì hash giữ nguyên `0xFB8E5940`.
 
-**Muốn giữ model cũ để so sánh:** đổi `-o`/`--out` sang thư mục khác (vd `ML/data_v3`, `ML/model_cnn_v3`), so kết quả, rồi trỏ `platformio.ini` (`-I../../ML/model_cnn_v3`) sang model muốn dùng. `data_v2` và `model_cnn_v2` đã commit vào git, nên ghi đè vẫn lấy lại được bản cũ (`git checkout -- ML/model_cnn_v2`).
+**Muốn giữ model cũ để so sánh:** đổi `-o`/`--out` sang thư mục khác (vd `ML/data_v3`, `ML/model_cnn_v3`), so kết quả, rồi trỏ `platformio.ini` (`-I../../ML/model_cnn_v3`) sang model muốn dùng. `model_cnn_v2` đã commit vào git, nên ghi đè vẫn lấy lại được bản cũ (`git restore ML/model_cnn_v2`). `data_v2/*.parquet` thì không có trong git, nhưng chạy lại bước 1 là sinh lại được.
 
 Tham số train hay chỉnh (`ML/cnnModel.py train --help`): `--epochs-head` (10), `--epochs-ft` (60), `--patience` (12), `--batch` (64), `--alpha` (0.35; tăng thì model lớn hơn, chậm hơn trên ESP32), `--lr-ft` (1e-4).
 
