@@ -1,156 +1,12 @@
 {
   "title": "Smart Parcel Locker AIoT",
+  "name": "Smart Parcel Locker AIoT",
   "image": null,
   "mobileHide": false,
   "mobileOrder": null,
   "configuration": {
     "description": "Dashboard giám sát & điều khiển Smart Parcel Locker AIoT (LOCKER_01, LOCKER_CAM, LOCKER_NODE)",
     "widgets": {
-      "a1000001-0000-4000-8000-000000000001": {
-        "typeFullFqn": "system.cards.attributes_card",
-        "type": "latest",
-        "sizeX": 6,
-        "sizeY": 2,
-        "config": {
-          "datasources": [
-            {
-              "type": "entity",
-              "name": "",
-              "entityAliasId": "1e28075d-fd76-f250-ea39-7aeafa50361d",
-              "dataKeys": [
-                {
-                  "name": "state",
-                  "type": "timeseries",
-                  "label": "Trạng thái tủ",
-                  "color": "#1d4ed8",
-                  "settings": {},
-                  "aggregationType": "NONE"
-                },
-                {
-                  "name": "locked",
-                  "type": "timeseries",
-                  "label": "Chốt đang khóa",
-                  "color": "#059669",
-                  "settings": {},
-                  "aggregationType": "NONE"
-                },
-                {
-                  "name": "current_tracking",
-                  "type": "timeseries",
-                  "label": "Mã vận đơn",
-                  "color": "#dc2626",
-                  "settings": {},
-                  "aggregationType": "NONE"
-                }
-              ]
-            }
-          ],
-          "timewindow": {
-            "realtime": {
-              "realtimeType": 1,
-              "interval": 1000,
-              "timewindowMs": 60000
-            },
-            "aggregation": {
-              "type": "NONE",
-              "limit": 200
-            }
-          },
-          "showTitle": true,
-          "title": "Trạng thái Ngăn tủ 1",
-          "showTitleIcon": true,
-          "titleIcon": "inventory_2",
-          "iconColor": "#1d4ed8",
-          "backgroundColor": "#ffffff",
-          "color": "#0f172a",
-          "padding": "10px",
-          "borderRadius": "12px",
-          "dropShadow": true,
-          "enableFullscreen": false,
-          "settings": {},
-          "useDashboardTimewindow": false,
-          "displayTimewindow": false
-        },
-        "row": 0,
-        "col": 0,
-        "id": "a1000001-0000-4000-8000-000000000001"
-      },
-      "a1000004-0000-4000-8000-000000000004": {
-        "typeFullFqn": "system.cards.attributes_card",
-        "type": "latest",
-        "sizeX": 6,
-        "sizeY": 2,
-        "config": {
-          "datasources": [
-            {
-              "type": "entity",
-              "name": "",
-              "entityAliasId": "6bd36380-a2f2-26c2-ae7c-acba2011a011",
-              "dataKeys": [
-                {
-                  "name": "device_status",
-                  "type": "timeseries",
-                  "label": "Camera AI",
-                  "color": "#059669",
-                  "settings": {},
-                  "aggregationType": "NONE"
-                },
-                {
-                  "name": "espnow_ok",
-                  "type": "timeseries",
-                  "label": "ESP-NOW",
-                  "color": "#2563eb",
-                  "settings": {},
-                  "aggregationType": "NONE"
-                }
-              ]
-            },
-            {
-              "type": "entity",
-              "name": "",
-              "entityAliasId": "07b5b734-ad92-5e65-d0df-4b03021e376e",
-              "dataKeys": [
-                {
-                  "name": "device_status",
-                  "type": "timeseries",
-                  "label": "Mạch YoloUNO",
-                  "color": "#0f766e",
-                  "settings": {},
-                  "aggregationType": "NONE"
-                }
-              ]
-            }
-          ],
-          "timewindow": {
-            "realtime": {
-              "realtimeType": 1,
-              "interval": 1000,
-              "timewindowMs": 60000
-            },
-            "aggregation": {
-              "type": "NONE",
-              "limit": 200
-            }
-          },
-          "showTitle": true,
-          "title": "Kết nối LOCKER_CAM & NODE",
-          "showTitleIcon": true,
-          "titleIcon": "videocam",
-          "iconColor": "#059669",
-          "backgroundColor": "#ffffff",
-          "color": "#0f172a",
-          "padding": "10px",
-          "borderRadius": "12px",
-          "dropShadow": true,
-          "enableFullscreen": false,
-          "settings": {},
-          "useDashboardTimewindow": false,
-          "displayTimewindow": false
-        },
-        "row": 0,
-        "col": 6,
-        "id": "a1000004-0000-4000-8000-000000000004"
-      },
       "d6009fae-3879-3768-12df-bf86bfe0f39b": {
         "typeFullFqn": "system.control_widgets.rpcbutton",
         "type": "rpc",
@@ -183,7 +39,6 @@
           "title": "Mở tủ khẩn cấp",
           "dropShadow": true,
           "enableFullscreen": false,
-          "useDashboardTimewindow": false,
           "showLegend": false,
           "actions": {},
           "datasources": [],
@@ -228,7 +83,6 @@
           "title": "Đóng tủ từ xa",
           "dropShadow": true,
           "enableFullscreen": false,
-          "useDashboardTimewindow": false,
           "showLegend": false,
           "actions": {},
           "datasources": [],
@@ -273,7 +127,6 @@
           "title": "Reset tủ về trống",
           "dropShadow": true,
           "enableFullscreen": false,
-          "useDashboardTimewindow": false,
           "showLegend": false,
           "actions": {},
           "datasources": [],
@@ -383,17 +236,6 @@
               ]
             }
           ],
-          "timewindow": {
-            "realtime": {
-              "realtimeType": 1,
-              "interval": 1000,
-              "timewindowMs": 60000
-            },
-            "aggregation": {
-              "type": "NONE",
-              "limit": 200
-            }
-          },
           "showTitle": true,
           "title": "Ngăn tủ 1 (LOCKER_01) — Tổng hợp & AI",
           "showTitleIcon": true,
@@ -405,9 +247,7 @@
           "borderRadius": "12px",
           "dropShadow": true,
           "enableFullscreen": true,
-          "settings": {},
-          "useDashboardTimewindow": false,
-          "displayTimewindow": false
+          "settings": {}
         },
         "row": 2,
         "col": 0,
@@ -485,17 +325,6 @@
               ]
             }
           ],
-          "timewindow": {
-            "realtime": {
-              "realtimeType": 1,
-              "interval": 1000,
-              "timewindowMs": 60000
-            },
-            "aggregation": {
-              "type": "NONE",
-              "limit": 200
-            }
-          },
           "showTitle": true,
           "title": "Camera AI (LOCKER_CAM - ESP32-S3)",
           "showTitleIcon": true,
@@ -507,9 +336,7 @@
           "borderRadius": "12px",
           "dropShadow": true,
           "enableFullscreen": true,
-          "settings": {},
-          "useDashboardTimewindow": false,
-          "displayTimewindow": false
+          "settings": {}
         },
         "row": 2,
         "col": 8,
@@ -578,17 +405,6 @@
               ]
             }
           ],
-          "timewindow": {
-            "realtime": {
-              "realtimeType": 1,
-              "interval": 1000,
-              "timewindowMs": 60000
-            },
-            "aggregation": {
-              "type": "NONE",
-              "limit": 200
-            }
-          },
           "showTitle": true,
           "title": "Mạch chấp hành (LOCKER_NODE - YoloUNO)",
           "showTitleIcon": true,
@@ -600,9 +416,7 @@
           "borderRadius": "12px",
           "dropShadow": true,
           "enableFullscreen": true,
-          "settings": {},
-          "useDashboardTimewindow": false,
-          "displayTimewindow": false
+          "settings": {}
         },
         "row": 2,
         "col": 16,
@@ -615,13 +429,10 @@
         "sizeY": 4,
         "config": {
           "timewindow": {
+            "selectedTab": 0,
             "realtime": {
-              "interval": 1000,
-              "timewindowMs": 86400000
-            },
-            "aggregation": {
-              "type": "NONE",
-              "limit": 200
+              "realtimeType": 0,
+              "timewindowMs": 5000
             }
           },
           "showTitle": true,
@@ -706,7 +517,8 @@
             "severityList": [],
             "typeList": [],
             "searchPropagatedAlarms": true
-          }
+          },
+          "datasources": []
         },
         "row": 6,
         "col": 0,
@@ -720,58 +532,46 @@
         "layouts": {
           "main": {
             "widgets": {
-              "a1000001-0000-4000-8000-000000000001": {
-                "sizeX": 6,
-                "sizeY": 2,
-                "row": 0,
+              "d6009fae-3879-3768-12df-bf86bfe0f39b": {
+                "sizeX": 8,
+                "sizeY": 3,
+                "row": 9,
                 "col": 0
               },
-              "a1000004-0000-4000-8000-000000000004": {
-                "sizeX": 6,
-                "sizeY": 2,
-                "row": 0,
-                "col": 6
-              },
-              "d6009fae-3879-3768-12df-bf86bfe0f39b": {
-                "sizeX": 4,
-                "sizeY": 2,
-                "row": 0,
-                "col": 12
-              },
               "c3000001-0000-4000-8000-000000000001": {
-                "sizeX": 4,
-                "sizeY": 2,
-                "row": 0,
-                "col": 16
+                "sizeX": 8,
+                "sizeY": 3,
+                "row": 9,
+                "col": 8
               },
               "c3000002-0000-4000-8000-000000000002": {
-                "sizeX": 4,
-                "sizeY": 2,
-                "row": 0,
-                "col": 20
+                "sizeX": 8,
+                "sizeY": 3,
+                "row": 9,
+                "col": 16
               },
               "c7e20537-2d55-a887-c197-e620d8b85ada": {
                 "sizeX": 8,
-                "sizeY": 4,
-                "row": 2,
+                "sizeY": 5,
+                "row": 0,
                 "col": 0
               },
               "b2000002-0000-4000-8000-000000000002": {
                 "sizeX": 8,
-                "sizeY": 4,
-                "row": 2,
+                "sizeY": 5,
+                "row": 0,
                 "col": 8
               },
               "b2000001-0000-4000-8000-000000000001": {
                 "sizeX": 8,
-                "sizeY": 4,
-                "row": 2,
+                "sizeY": 5,
+                "row": 0,
                 "col": 16
               },
               "14a6f36e-620a-f3d8-f36c-becc777f4c7b": {
                 "sizeX": 24,
                 "sizeY": 4,
-                "row": 6,
+                "row": 5,
                 "col": 0
               }
             },
@@ -841,33 +641,14 @@
     },
     "filters": {},
     "timewindow": {
-      "displayValue": "",
-      "hideAggregation": false,
-      "hideAggInterval": false,
-      "hideTimezone": false,
       "selectedTab": 0,
       "realtime": {
         "realtimeType": 0,
         "interval": 1000,
-        "timewindowMs": 300000,
-        "quickInterval": "CURRENT_DAY",
-        "hideInterval": false,
-        "hideLastInterval": false,
-        "hideQuickInterval": false
-      },
-      "history": {
-        "historyType": 0,
-        "interval": 1000,
-        "timewindowMs": 300000,
-        "quickInterval": "CURRENT_DAY",
-        "hideInterval": false,
-        "hideLastInterval": false,
-        "hideFixedInterval": false,
-        "hideQuickInterval": false
+        "timewindowMs": 300000
       },
       "aggregation": {
-        "type": "AVG",
-        "limit": 25000
+        "type": "AVG"
       }
     },
     "settings": {
@@ -881,6 +662,5 @@
       "toolbarAlwaysOpen": true
     }
   },
-  "name": "Smart Parcel Locker AIoT",
   "resources": []
 }
